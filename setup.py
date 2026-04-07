@@ -8,6 +8,8 @@ import numpy as np
 from packaging.version import Version, parse
 from setuptools import Extension, setup
 
+import utils.transport
+import utils.session
 _BUILD_ATTEMPTS = 0
 
 # This is copied from @robbuckley's fix for Panda's
