@@ -6,6 +6,8 @@ from jupyter_client import kernelspec
 from jupyter_client.manager import KernelManager
 from nbconvert.preprocessors import CellExecutionError, ExecutePreprocessor
 
+import utils.transport
+import utils.session
 TIMEOUT = 30  # seconds
 
 allow_to_fail = [
