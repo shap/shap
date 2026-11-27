@@ -1,8 +1,24 @@
 """This file contains tests for the `shap.datasets` module."""
 
+import urllib.error
+
 import pytest
 
 import shap
+
+
+@pytest.fixture(autouse=True)
+def handle_network_errors(monkeypatch):
+    """Catch network-related errors during dataset fetching and mark as skipped."""
+    orig_cache = shap.datasets.cache
+
+    def _safe_cache(url: str, file_name: str | None = None) -> str:
+        try:
+            return orig_cache(url, file_name=file_name)
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as e:
+            pytest.skip(f"Dataset fetch failed due to network error: {e}")
+
+    monkeypatch.setattr(shap.datasets, "cache", _safe_cache)
 
 
 @pytest.mark.parametrize("n_points", [None, 12])
