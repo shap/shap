@@ -107,7 +107,6 @@ def compare_numpy_outputs_against_baseline(*, func_file, baseline_dir=None, rtol
             else:
                 baseline_dir.mkdir(parents=True, exist_ok=True)
                 np.savez(baseline_file, **arrays)
-            return output
 
         return wrapper
 
