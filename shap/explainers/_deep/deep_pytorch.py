@@ -171,7 +171,7 @@ class PyTorchDeep(Explainer):
             self.add_target_handle(self.layer)
 
         # compute the attributions
-        output_phis = []
+        unstacked_output_phis = []
         for i in range(model_output_ranks.shape[1]):
             phis = []
             if self.interim:
@@ -214,7 +214,7 @@ class PyTorchDeep(Explainer):
                             .numpy()
                             .mean(0)
                         )
-            output_phis.append(phis[0] if not self.multi_input else phis)
+            unstacked_output_phis.append(phis[0] if not self.multi_input else phis)
         # cleanup; remove all gradient handles
         for handle in handles:
             handle.remove()
@@ -228,19 +228,22 @@ class PyTorchDeep(Explainer):
                 with torch.no_grad():
                     model_output_values = self.model(*X)
 
-            _check_additivity(self, model_output_values.cpu(), output_phis)
+            _check_additivity(self, model_output_values.cpu(), unstacked_output_phis)
 
         # in this case we have multiple inputs and potentially multiple outputs
-        result: list[np.ndarray] | np.ndarray
-        if isinstance(output_phis[0], list):
-            result = [np.stack([phi[i] for phi in output_phis], axis=-1) for i in range(len(output_phis[0]))]
+        output_phis: list[np.ndarray] | np.ndarray
+        if isinstance(unstacked_output_phis[0], list):
+            output_phis = [
+                np.stack([phi[i] for phi in unstacked_output_phis], axis=-1)
+                for i in range(len(unstacked_output_phis[0]))
+            ]
         # multiple outputs case
         else:
-            result = np.stack(output_phis, axis=-1)
+            output_phis = np.stack(unstacked_output_phis, axis=-1)
         if ranked_outputs is not None:
-            return result, model_output_ranks
+            return output_phis, model_output_ranks
         else:
-            return result
+            return output_phis
 
 
 # Module hooks
