@@ -141,3 +141,20 @@ def test_main_effects_with_a_row_equal_to_the_background(explainer_class, backgr
     explanation = explainer(X, main_effects=True, silent=True)
     assert isinstance(explanation.main_effects, np.ndarray)
     assert np.allclose(explanation.main_effects, w * (X - background))
+
+
+@pytest.mark.parametrize("main_effects", [False, True])
+def test_additive_explainer_main_effects_flag(main_effects):
+    """The Additive explainer returns main effects only when they are asked for."""
+    rs = np.random.RandomState(0)
+    background = rs.randn(20, 3)
+    X = rs.randn(4, 3)
+    w = rs.randn(3)
+
+    explainer = shap.explainers.Additive(lambda x: x @ w, shap.maskers.Independent(background))
+    explanation = explainer(X, main_effects=main_effects)
+
+    if main_effects:
+        assert np.allclose(explanation.main_effects, explanation.values)
+    else:
+        assert explanation.main_effects is None
