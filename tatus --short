@@ -1,0 +1,12 @@
+[1mdiff --git a/scripts/run_notebooks_timeouts.py b/scripts/run_notebooks_timeouts.py[m
+[1mindex 3b76c8f7..a019fe82 100644[m
+[1m--- a/scripts/run_notebooks_timeouts.py[m
+[1m+++ b/scripts/run_notebooks_timeouts.py[m
+[36m@@ -35,7 +35,6 @@[m [mallow_to_fail = [[m
+ ][m
+ [m
+ allow_to_timeout = [[m
+[31m-    Path("api_examples/plots/beeswarm.ipynb"),[m
+     Path("api_examples/plots/image.ipynb"),[m
+     Path("api_examples/plots/text.ipynb"),[m
+     Path("api_examples/plots/waterfall.ipynb"),[m
