@@ -411,7 +411,7 @@ def test_lightgbm():
     lightgbm = pytest.importorskip("lightgbm")
 
     def create_model():
-        return lightgbm.sklearn.LGBMRegressor(categorical_feature=[8])
+        return lightgbm.sklearn.LGBMRegressor()
 
     _common_lightgbm_regressor_test(create_model)
 
@@ -421,7 +421,7 @@ def test_lightgbm_mse_regressor():
 
     # train the lightgbm model on a dataset with MSE objective
     def create_model():
-        return lightgbm.sklearn.LGBMRegressor(categorical_feature=[8], objective="mean_squared_error")
+        return lightgbm.sklearn.LGBMRegressor(objective="mean_squared_error")
 
     _common_lightgbm_regressor_test(create_model)
 
