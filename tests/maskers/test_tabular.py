@@ -52,9 +52,11 @@ def test_integer_background_does_not_truncate_float_inputs(dtype, as_dataframe, 
         x = pd.DataFrame(x, columns=["a", "b"])
 
     explanation = shap.Explainer(model, background, algorithm=algorithm)(x)
+    assert isinstance(explanation, shap.Explanation)
 
+    expected = np.asarray(x, dtype=float) - np.asarray(background, dtype=float).mean(axis=0)
     np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, model(x))
-    np.testing.assert_allclose(explanation.values, np.asarray(x) - np.asarray(background, dtype=float).mean(axis=0))
+    np.testing.assert_allclose(np.asarray(explanation.values, dtype=float), expected)
 
 
 def test_serialization_independent_masker_dataframe():
