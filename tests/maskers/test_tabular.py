@@ -4,6 +4,8 @@ import logging
 import tempfile
 
 import numpy as np
+import pandas as pd
+import pytest
 
 import shap
 
@@ -32,6 +34,27 @@ def test_delta_masking_with_multiple_numeric_dtypes():
 
         np.testing.assert_array_equal(masked_inputs, expected_masked_inputs)
         np.testing.assert_array_equal(varying_rows, expected_varying_rows)
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.int32, np.uint8, bool])
+@pytest.mark.parametrize("as_dataframe", [False, True])
+@pytest.mark.parametrize("algorithm", ["exact", "permutation"])
+def test_integer_background_does_not_truncate_float_inputs(dtype, as_dataframe, algorithm):
+    """Float inputs must not be truncated to the dtype of an integer or boolean background (GH #5384)."""
+    background = np.array([[0, 0], [1, 1], [1, 0]], dtype=dtype)
+    x = np.array([[1.7, 2.6]])
+
+    def model(X):
+        return np.asarray(X, dtype=float).sum(axis=1)
+
+    if as_dataframe:
+        background = pd.DataFrame(background, columns=["a", "b"])
+        x = pd.DataFrame(x, columns=["a", "b"])
+
+    explanation = shap.Explainer(model, background, algorithm=algorithm)(x)
+
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, model(x))
+    np.testing.assert_allclose(explanation.values, np.asarray(x) - np.asarray(background, dtype=float).mean(axis=0))
 
 
 def test_serialization_independent_masker_dataframe():

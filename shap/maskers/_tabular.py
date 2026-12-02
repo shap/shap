@@ -68,6 +68,10 @@ class Tabular(Masker):
             )
             data = utils.sample(data, max_samples)
 
+        # the masked buffers take the background dtype, so an integer background would truncate float inputs
+        if getattr(getattr(data, "dtype", None), "kind", None) in ("b", "i", "u"):
+            data = data.astype(np.float64)
+
         self.data = data
         self.clustering = clustering
         self.partition = partition
