@@ -314,16 +314,11 @@ def passthrough(module, grad_input, grad_output):
 def maxpool(module, grad_input, grad_output):
     import torch
 
-    pool_to_unpool = {
-        "MaxPool1d": torch.nn.functional.max_unpool1d,
-        "MaxPool2d": torch.nn.functional.max_unpool2d,
-        "MaxPool3d": torch.nn.functional.max_unpool3d,
-    }
-    pool_to_function = {
-        "MaxPool1d": torch.nn.functional.max_pool1d,
-        "MaxPool2d": torch.nn.functional.max_pool2d,
-        "MaxPool3d": torch.nn.functional.max_pool3d,
-    }
+    pool, spatial_dims = {
+        "MaxPool1d": (torch.nn.functional.max_pool1d, 1),
+        "MaxPool2d": (torch.nn.functional.max_pool2d, 2),
+        "MaxPool3d": (torch.nn.functional.max_pool3d, 3),
+    }[module.__class__.__name__]
     delta_in = module.x[: int(module.x.shape[0] / 2)] - module.x[int(module.x.shape[0] / 2) :]
     dup0 = [2] + [1 for i in delta_in.shape[1:]]
     # we also need to check if the output is a tuple
@@ -331,17 +326,15 @@ def maxpool(module, grad_input, grad_output):
     cross_max = torch.max(y, ref_output)
     diffs = torch.cat([cross_max - ref_output, y - cross_max], 0)
 
-    # all of this just to unpool the outputs
     with torch.no_grad():
-        _, indices = pool_to_function[module.__class__.__name__](
+        _, indices = pool(
             module.x, module.kernel_size, module.stride, module.padding, module.dilation, module.ceil_mode, True
         )
-        xmax_pos, rmax_pos = torch.chunk(
-            pool_to_unpool[module.__class__.__name__](
-                grad_output[0] * diffs, indices, module.kernel_size, module.stride, module.padding, list(module.x.shape)
-            ),
-            2,
-        )
+        # A feature can be the maximum in multiple windows, so sum their contributions.
+        contributions = (grad_output[0] * diffs).flatten(-spatial_dims)
+        unpooled = torch.zeros_like(module.x).flatten(-spatial_dims)
+        unpooled.scatter_add_(-1, indices.flatten(-spatial_dims), contributions)
+        xmax_pos, rmax_pos = torch.chunk(unpooled.reshape_as(module.x), 2)
 
     grad_input = [None for _ in grad_input]
     grad_input[0] = torch.where(
