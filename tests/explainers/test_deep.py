@@ -320,6 +320,27 @@ TORCH_DEVICES = [
 ]
 
 
+@pytest.mark.parametrize("ndim", [1, 2, 3])
+def test_pytorch_overlapping_maxpool(ndim):
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.pool = getattr(nn, f"MaxPool{ndim}d")(2, stride=1)
+
+        def forward(self, x):
+            return self.pool(x).flatten(1).sum(1, keepdim=True)
+
+    x = torch.zeros((1, 1) + (3,) * ndim, device="cpu")
+    x[(0, 0) + (1,) * ndim] = 3
+    explainer = shap.DeepExplainer(Model(), torch.zeros_like(x))
+
+    # The center feature is the maximum in all 2**ndim windows.
+    np.testing.assert_array_equal(explainer.shap_values(x), (2**ndim * x).unsqueeze(-1).numpy())
+
+
 @pytest.mark.parametrize("torch_device", TORCH_DEVICES)
 @pytest.mark.parametrize("interim", [True, False])
 def test_pytorch_mnist_cnn_call(torch_device, interim):
@@ -556,6 +577,28 @@ def test_pytorch_custom_nested_models(torch_device):
         np.testing.assert_allclose(sums + e.expected_value, diff, atol=1e-3),
         "Sum of SHAP values does not match difference!",
     )
+
+
+@pytest.mark.parametrize(
+    "activation",
+    ["SiLU", "Mish", "CELU", "PReLU", "ReLU6", "Hardtanh", "Hardsigmoid", "Hardswish", "LogSigmoid", "Softsign"],
+)
+def test_pytorch_elementwise_activations(activation):
+    """Elementwise activations use the DeepLIFT rescale rule, so the attributions sum to the output."""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(6, 16), getattr(nn, activation)(), nn.Linear(16, 3)).eval()
+    background = 2 * torch.randn(16, 6)
+    x = 2 * torch.randn(5, 6)
+
+    e = shap.DeepExplainer(model, background)
+    shap_values = e.shap_values(x, check_additivity=False)
+
+    with torch.no_grad():
+        outputs = model(x).numpy()
+    np.testing.assert_allclose(shap_values.sum(1) + e.expected_value, outputs, atol=1e-5)
 
 
 @pytest.mark.parametrize("torch_device", TORCH_DEVICES)
