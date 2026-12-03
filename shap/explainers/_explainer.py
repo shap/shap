@@ -115,7 +115,7 @@ class Explainer(Serializable):
             else:
                 self.masker = maskers.Text(masker)
         elif (masker is list or masker is tuple) and masker[0] is not str:
-            self.masker = maskers.Composite(*masker)
+            self.masker = maskers.Composite(*masker)  # type: ignore[misc]
         elif isinstance(masker, dict) and ("mean" in masker):
             self.masker = maskers.Independent(masker)
         elif masker is None and isinstance(self.model, models.TransformersPipeline):
@@ -546,9 +546,14 @@ class Explainer(Serializable):
     ) -> Explainer | dict[str, Any]:
         """Load an Explainer from the given file stream.
 
+        .. warning::
+            Only load files from a trusted source. This method uses pickle-based
+            deserialization, which can execute arbitrary code while loading a file.
+
         Parameters
         ----------
-        in_file : The file stream to load objects from.
+        in_file : file-like object
+            A binary stream containing a trusted serialized explainer.
 
         """
         if instantiate:
