@@ -6,6 +6,26 @@ import numpy.typing as npt
 from ..utils import MaskedModel, safe_isinstance
 from ._explainer import Explainer
 
+EBM_TYPES = [
+    "interpret.glassbox.ExplainableBoostingClassifier",
+    "interpret.glassbox.ExplainableBoostingRegressor",
+]
+
+
+def ebm_has_interactions(model: Any) -> bool:
+    """Whether an InterpretML EBM uses interaction terms, from its fitted terms when it has them."""
+    terms = getattr(model, "term_features_", None)
+    if terms is not None:
+        return any(len(term) > 1 for term in terms)
+    return getattr(model, "interactions", 0) != 0
+
+
+def ebm_score_function(model: Any) -> Any:
+    """The callable that gives an EBM's raw additive score (log-odds for classifiers)."""
+    if safe_isinstance(model, "interpret.glassbox.ExplainableBoostingClassifier"):
+        return model.decision_function
+    return model.predict
+
 
 class AdditiveExplainer(Explainer):
     """Computes SHAP values for generalized additive models.
@@ -46,8 +66,8 @@ class AdditiveExplainer(Explainer):
         """
         super().__init__(model, masker, feature_names=feature_names, linearize_link=linearize_link)
 
-        if safe_isinstance(model, "interpret.glassbox.ExplainableBoostingClassifier"):
-            self.model = model.decision_function
+        if safe_isinstance(model, EBM_TYPES):
+            self.model = ebm_score_function(model)
 
             if self.masker is None:
                 self._expected_value = model.intercept_
@@ -112,10 +132,9 @@ class AdditiveExplainer(Explainer):
 
         This is an abstract static method meant to be implemented by each subclass.
         """
-        if safe_isinstance(model, "interpret.glassbox.ExplainableBoostingClassifier"):
-            if model.interactions != 0:
-                raise NotImplementedError("Need to add support for interaction effects!")
-            return True
+        # Interaction terms break additivity, so those EBMs go to a model-agnostic explainer instead.
+        if safe_isinstance(model, EBM_TYPES):
+            return not ebm_has_interactions(model)
 
         return False
 
