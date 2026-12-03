@@ -657,6 +657,11 @@ class Explanation(metaclass=MetaExplanation):
         return self._apply_binary_operator(other, operator.truediv, "__truediv__")
 
     def __rtruediv__(self, other: Explanation | npt.NDArray[Any] | float | int) -> Explanation:  # type: ignore[misc]
+        """Divide a number by an Explanation, e.g. ``1.0 / explanation``.
+
+        Like the other operators, this also applies to ``base_values`` and ``data`` when they are set.
+        Dividing by zero gives ``inf`` with a NumPy RuntimeWarning instead of raising.
+        """
         return self._apply_binary_operator(other, lambda a, b: np.divide(b, a), "__rtruediv__")
 
     def _numpy_func(self, fname: str, **kwargs: Any) -> Explanation:
