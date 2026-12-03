@@ -289,3 +289,17 @@ def test_explanation_rtruediv():
     assert not np.allclose(result.values, forward), (
         "__rtruediv__ returned same result as __truediv__ - operand order is wrong"
     )
+
+
+def test_explanation_rtruediv_zero_base_values():
+    """1 / exp must not raise when base_values is 0.0 (the example from GH #4785)."""
+    exp = shap.Explanation(
+        values=np.array([1.0, 2.0, 4.0]),
+        base_values=0.0,
+        data=np.array([0.1, 0.2, 0.3]),
+        feature_names=["f0", "f1", "f2"],
+    )
+    with pytest.warns(RuntimeWarning, match="divide by zero"):
+        result = 1.0 / exp
+    assert np.allclose(result.values, [1.0, 0.5, 0.25])
+    assert np.isinf(result.base_values)
