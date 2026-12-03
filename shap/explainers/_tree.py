@@ -260,9 +260,7 @@ class TreeExplainer(Explainer):
             for exact path-dependent values and interactions, and exact
             interventional values in double precision, computed by SHAP's CPU
             extension. Model-native and GPU routing and approximate values are
-            currently unchanged. Interventional values of models with categorical
-            splits always use the experimental algorithm, which supports category
-            codes 0 to 52.
+            currently unchanged.
 
         References
         ----------
@@ -764,10 +762,6 @@ class TreeExplainer(Explainer):
             X, y, tree_limit, check_additivity
         )
         transform = self.model.get_transform()
-        # Of the interventional algorithms, only the experimental one evaluates categorical splits.
-        enable_experimental = getattr(self, "enable_experimental", False) or (
-            self.feature_perturbation == "interventional" and bool(np.any(self.model.threshold_types > 0))
-        )
 
         # run the core algorithm using the C extension
         assert_import("cext")
@@ -795,7 +789,7 @@ class TreeExplainer(Explainer):
                 feature_perturbation_codes[self.feature_perturbation],
                 output_transform_codes[transform],
                 False,
-                enable_experimental,
+                getattr(self, "enable_experimental", False),
             )
         else:
             _cext.dense_tree_saabas(

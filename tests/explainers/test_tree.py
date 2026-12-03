@@ -3484,11 +3484,14 @@ def test_categorical_splits_on_codes_0_to_52(library, use_treelite):
     assert (thresholds % 1 == 0.5).any() and (thresholds >= 2**51).any()
 
     exact = shap.ExactExplainer(predict, shap.maskers.Independent(background, max_samples=len(background)))
-    np.testing.assert_allclose(explainer.shap_values(X_explain), exact(X_explain).values, atol=1e-5)
+    exact_values = exact(X_explain).values
 
-    # Path-dependent values match the library's own SHAP values. shap computes the interactions
-    # (except for XGBoost models), and for TreeLite models also the SHAP values.
     for enable_experimental in [False, True]:
+        explainer = shap.TreeExplainer(model, background, enable_experimental=enable_experimental)
+        np.testing.assert_allclose(explainer.shap_values(X_explain), exact_values, atol=1e-5)
+
+        # Path-dependent values match the library's own SHAP values. shap computes the interactions
+        # (except for XGBoost models), and for TreeLite models also the SHAP values.
         explainer = shap.TreeExplainer(model, enable_experimental=enable_experimental)
         np.testing.assert_allclose(explainer.shap_values(X_explain), native, atol=1e-5)
         np.testing.assert_allclose(explainer.shap_interaction_values(X_explain).sum(axis=2), native, atol=1e-5)
