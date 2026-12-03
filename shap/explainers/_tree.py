@@ -119,9 +119,10 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
         )
     # The models split on category codes, while shap reads a pandas categorical column's categories.
     # LightGBM uses the codes of every pandas categorical column, also where it splits on them as numbers.
-    include_pandas_categorical_column = isinstance(X, pd.DataFrame) and any(
+    dtypes = X.dtypes if isinstance(X, pd.DataFrame) else getattr(X, "data_dtypes", [])  # X can be a masker
+    include_pandas_categorical_column = any(
         isinstance(dtype, pd.CategoricalDtype) and not dtype.categories.equals(pd.RangeIndex(len(dtype.categories)))
-        for dtype in X.dtypes
+        for dtype in dtypes
     )
     if (np.any(categorical) or model.model_type == "lightgbm") and include_pandas_categorical_column:
         raise NotImplementedError(

@@ -3522,8 +3522,9 @@ def test_pandas_categorical_column_with_non_code_categories_raises():
     y = np.repeat([1.0, 2.0, 3.0], 20)
     model = xgboost.XGBRegressor(n_estimators=2, enable_categorical=True).fit(X, y)
 
-    with pytest.raises(NotImplementedError, match="Pandas categorical columns"):
-        shap.TreeExplainer(model, X)
+    for explainer_class in [shap.TreeExplainer, shap.Explainer]:
+        with pytest.raises(NotImplementedError, match="Pandas categorical columns"):
+            explainer_class(model, X)
 
 
 def test_xgboost_custom_missing_value_raises():
