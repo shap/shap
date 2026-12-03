@@ -108,16 +108,6 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
-def _xgboost_cat_unsupported(model: TreeEnsemble) -> None:
-    # GPUTreeExplainer cannot evaluate XGBoost's categorical splits (threshold type 2) yet.
-    # shap-cuda imports this function, so keep its name and signature.
-    if np.any(model.threshold_types == 2):
-        raise NotImplementedError(
-            "Categorical splits of XGBoost models are not yet supported by GPUTreeExplainer."
-            " You can still use TreeExplainer."
-        )
-
-
 def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
