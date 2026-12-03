@@ -18,7 +18,7 @@ from sklearn.utils import check_array
 
 import shap
 from shap.explainers._explainer import Explanation
-from shap.explainers._tree import SingleTree
+from shap.explainers._tree import MAX_CATEGORY_CODE, SingleTree
 from shap.utils._exceptions import InvalidModelError
 
 
@@ -3447,13 +3447,14 @@ def test_treelite_lightgbm_categorical_split():
 def test_categorical_splits_on_codes_0_to_52(library, use_treelite):
     """SHAP values are exact for categorical splits on the category codes 0 to 52."""
     rng = np.random.default_rng(0)
+    n_categories = MAX_CATEGORY_CODE + 1
     X = rng.normal(size=(3000, 4))
-    X[:, 2] = rng.integers(0, 53, size=3000)
-    effect = rng.normal(scale=2.0, size=53)
-    effect[[0, 52]] = [-8.0, 8.0]  # so that the splits use the codes 0 and 52
+    X[:, 2] = rng.integers(0, n_categories, size=3000)
+    effect = rng.normal(scale=2.0, size=n_categories)
+    effect[[0, MAX_CATEGORY_CODE]] = [-8.0, 8.0]  # so that the splits use the lowest and highest codes
     y = effect[X[:, 2].astype(int)] * (1 + 0.5 * X[:, 0]) + X[:, 1]
-    X_explain, background = X[:54].copy(), X[-12:]
-    X_explain[:, 2] = [*range(53), np.nan]
+    X_explain, background = X[: n_categories + 1].copy(), X[-12:]
+    X_explain[:, 2] = [*range(n_categories), np.nan]
 
     if library == "lightgbm":
         lightgbm = pytest.importorskip("lightgbm")
@@ -3481,7 +3482,7 @@ def test_categorical_splits_on_codes_0_to_52(library, use_treelite):
     explainer = shap.TreeExplainer(model, background, feature_perturbation="interventional")
     # Category 0 adds 0.5 to a split's threshold, and category 52 adds 2 ** 51.
     thresholds = explainer.model.thresholds[explainer.model.threshold_types > 0]
-    assert (thresholds % 1 == 0.5).any() and (thresholds >= 2**51).any()
+    assert (thresholds % 1 == 0.5).any() and (thresholds >= 2 ** (MAX_CATEGORY_CODE - 1)).any()
 
     exact = shap.ExactExplainer(predict, shap.maskers.Independent(background, max_samples=len(background)))
     exact_values = exact(X_explain).values
@@ -3501,7 +3502,7 @@ def test_categorical_splits_on_codes_0_to_52(library, use_treelite):
 @pytest.mark.parametrize("library", ["lightgbm", "xgboost"])
 def test_interventional_categorical_codes_above_52_raise(library):
     X = np.repeat(np.arange(60.0), 10)[:, None]
-    y = (X[:, 0] == 57).astype(float)
+    y = (X[:, 0] == MAX_CATEGORY_CODE + 1).astype(float)
     if library == "lightgbm":
         lightgbm = pytest.importorskip("lightgbm")
         model = lightgbm.LGBMRegressor(n_estimators=2, min_data_per_group=5, min_child_samples=5, verbose=-1)
@@ -3511,7 +3512,7 @@ def test_interventional_categorical_codes_above_52_raise(library):
         model = xgboost.XGBRegressor(n_estimators=2, enable_categorical=True, feature_types=["c"])
         model.fit(X, y)
 
-    with pytest.raises(NotImplementedError, match="above 52"):
+    with pytest.raises(NotImplementedError, match=f"above {MAX_CATEGORY_CODE}"):
         shap.TreeExplainer(model, X[:10], feature_perturbation="interventional")
 
 
@@ -3538,7 +3539,7 @@ def test_xgboost_custom_missing_value_raises():
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
     lightgbm = pytest.importorskip("lightgbm")
     X = np.repeat(np.arange(57.0), 10)[:, None]
-    y = (X[:, 0] >= 52).astype(float)
+    y = (X[:, 0] > MAX_CATEGORY_CODE).astype(float)
     model = lightgbm.LGBMRegressor(n_estimators=5, verbose=-1)
     model.fit(X, y, categorical_feature=[0])
 
@@ -3565,11 +3566,12 @@ def test_many_categories_are_supported_via_xgboost_native_implementation():
 def test_approximate_shap_values_with_categorical_splits(library, use_background):
     """Saabas values (approximate=True) follow categorical splits, so they add up to the model output."""
     rng = np.random.default_rng(0)
+    n_categories = MAX_CATEGORY_CODE + 1
     X = rng.normal(size=(3000, 3))
-    X[:, 1] = rng.integers(0, 53, size=3000)
-    y = rng.normal(scale=3.0, size=53)[X[:, 1].astype(int)] * (1 + 0.5 * X[:, 0]) + X[:, 2]
-    X_explain = X[:54].copy()
-    X_explain[:, 1] = [*range(53), np.nan]
+    X[:, 1] = rng.integers(0, n_categories, size=3000)
+    y = rng.normal(scale=3.0, size=n_categories)[X[:, 1].astype(int)] * (1 + 0.5 * X[:, 0]) + X[:, 2]
+    X_explain = X[: n_categories + 1].copy()
+    X_explain[:, 1] = [*range(n_categories), np.nan]
     if library == "lightgbm":
         lightgbm = pytest.importorskip("lightgbm")
         model = lightgbm.LGBMRegressor(

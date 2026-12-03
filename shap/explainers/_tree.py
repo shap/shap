@@ -42,6 +42,10 @@ except ImportError as e:
 
 DEPRECATED_APPROX = object()
 
+# A categorical split's threshold is the sum of 2 ** (code - 1) over its category codes, which
+# double precision holds exactly for the codes 0 to 52.
+MAX_CATEGORY_CODE = 52
+
 output_transform_codes = {
     "identity": 0,
     "logistic": 1,
@@ -117,11 +121,9 @@ def _xgboost_cat_unsupported(model: TreeEnsemble) -> None:
 def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
-    # A categorical split's threshold is the sum of 2 ** (code - 1) over its category codes, which
-    # double precision holds exactly for the codes 0 to 52.
-    if np.any(model.thresholds[categorical] >= 2**52):
+    if np.any(model.thresholds[categorical] >= 2**MAX_CATEGORY_CODE):
         raise NotImplementedError(
-            "Categorical splits on category codes above 52 are not yet supported by shap's own"
+            f"Categorical splits on category codes above {MAX_CATEGORY_CODE} are not yet supported by shap's own"
             ' algorithms. You can still use TreeExplainer with feature_perturbation="tree_path_dependent"'
             " and no background data."
         )
@@ -2550,7 +2552,7 @@ class XGBTreeModelLoader:
             # as the LightGBM parser does, as the sum of 2 ** (cat - 1).
             for node in np.flatnonzero(split_types == 1):
                 cats = tree_categories[node]
-                thresholds[node] = sum(2.0 ** (cat - 1) for cat in cats) if max(cats) <= 52 else np.inf
+                thresholds[node] = sum(2.0 ** (cat - 1) for cat in cats) if max(cats) <= MAX_CATEGORY_CODE else np.inf
                 threshold_types[node] = 2
 
     @staticmethod
