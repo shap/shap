@@ -119,6 +119,8 @@ class Tabular(Masker):
         # the masked buffers take the background dtype, so upcast them when the input needs a wider dtype
         # (e.g. float inputs with an integer background would otherwise be truncated)
         dtype = np.result_type(self.data.dtype, x.dtype)
+        if dtype == np.float16:
+            dtype = np.dtype(np.float32)  # the delta masking kernel has no float16 overload
         if dtype != self.data.dtype:
             self.data = self.data.astype(dtype)
             self._masked_data = self._masked_data.astype(dtype)

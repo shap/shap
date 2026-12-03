@@ -59,6 +59,20 @@ def test_integer_background_does_not_truncate_float_inputs(dtype, as_dataframe, 
     np.testing.assert_allclose(np.asarray(explanation.values, dtype=float), expected)
 
 
+@pytest.mark.parametrize("background_dtype", [bool, np.int8, np.float16])
+def test_float16_inputs_are_promoted_to_a_supported_dtype(background_dtype):
+    """float16 has no delta masking kernel, so float16 inputs are masked as float32."""
+    background = np.array([[0, 0], [1, 1]], dtype=background_dtype)
+    x = np.array([0.5, 1.5], dtype=np.float16)
+    masker = shap.maskers.Independent(background)
+
+    delta_masks = np.array([shap.utils.MaskedModel.delta_mask_noop_value, 0], dtype=np.int64)
+    (masked,), _ = masker(delta_masks, x)
+
+    assert masker.data.dtype == np.float32
+    np.testing.assert_array_equal(masked[2:], [[0.5, 0], [0.5, 1]])
+
+
 def test_integer_background_keeps_integer_inputs_exact():
     """An integer background with integer inputs keeps its dtype, so large values are not rounded through float64."""
     big = 2**53 + 1  # not representable as float64
