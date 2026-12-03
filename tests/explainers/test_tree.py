@@ -3488,13 +3488,14 @@ def test_categorical_splits_on_codes_0_to_52(library, use_treelite):
 
     for enable_experimental in [False, True]:
         explainer = shap.TreeExplainer(model, background, enable_experimental=enable_experimental)
-        np.testing.assert_allclose(explainer.shap_values(X_explain), exact_values, atol=1e-5)
+        np.testing.assert_allclose(explainer(X_explain).values, exact_values, atol=1e-5)
 
         # Path-dependent values match the library's own SHAP values. shap computes the interactions
         # (except for XGBoost models), and for TreeLite models also the SHAP values.
         explainer = shap.TreeExplainer(model, enable_experimental=enable_experimental)
-        np.testing.assert_allclose(explainer.shap_values(X_explain), native, atol=1e-5)
-        np.testing.assert_allclose(explainer.shap_interaction_values(X_explain).sum(axis=2), native, atol=1e-5)
+        np.testing.assert_allclose(explainer(X_explain).values, native, atol=1e-5)
+        interactions = explainer(X_explain, interactions=True).values
+        np.testing.assert_allclose(interactions.sum(axis=2), native, atol=1e-5)
 
 
 @pytest.mark.parametrize("library", ["lightgbm", "xgboost"])
@@ -3542,9 +3543,9 @@ def test_many_categories_are_supported_via_lightgbm_native_implementation():
     model.fit(X, y, categorical_feature=[0])
 
     explainer = shap.TreeExplainer(model)
-    shap_values = explainer.shap_values(X)
+    explanation = explainer(X)
     prediction = model.predict(X, raw_score=True)
-    np.testing.assert_allclose(shap_values.sum(axis=1) + explainer.expected_value, prediction, atol=1e-5)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, prediction, atol=1e-5)
 
 
 def test_many_categories_are_supported_via_xgboost_native_implementation():
@@ -3555,9 +3556,9 @@ def test_many_categories_are_supported_via_xgboost_native_implementation():
     model.fit(X, y)
 
     explainer = shap.TreeExplainer(model)
-    shap_values = explainer.shap_values(X)
+    explanation = explainer(X)
     prediction = model.predict(X, output_margin=True)
-    np.testing.assert_allclose(shap_values.sum(axis=1) + explainer.expected_value, prediction, atol=1e-5)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, prediction, atol=1e-5)
 
 
 @pytest.mark.parametrize(("library", "use_background"), [("lightgbm", True), ("xgboost", True), ("xgboost", False)])
@@ -3586,8 +3587,8 @@ def test_approximate_shap_values_with_categorical_splits(library, use_background
 
     background = X[-50:] if use_background else None
     explainer = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent")
-    shap_values = explainer.shap_values(X_explain, approximate=True)
-    np.testing.assert_allclose(shap_values.sum(axis=1) + explainer.expected_value, prediction, atol=1e-5)
+    explanation = explainer(X_explain, approximate=True)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, prediction, atol=1e-5)
 
 
 def test_treelite_xgboost_multiple_targets():
