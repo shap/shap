@@ -51,12 +51,25 @@ def test_integer_background_does_not_truncate_float_inputs(dtype, as_dataframe, 
         background = pd.DataFrame(background, columns=["a", "b"])
         x = pd.DataFrame(x, columns=["a", "b"])
 
-    explanation = shap.Explainer(model, background, algorithm=algorithm)(x)
+    explanation = shap.Explainer(model, background, algorithm=algorithm, seed=0)(x)
     assert isinstance(explanation, shap.Explanation)
 
     expected = np.asarray(x, dtype=float) - np.asarray(background, dtype=float).mean(axis=0)
     np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, model(x))
     np.testing.assert_allclose(np.asarray(explanation.values, dtype=float), expected)
+
+
+def test_integer_background_keeps_integer_inputs_exact():
+    """An integer background with integer inputs keeps its dtype, so large values are not rounded through float64."""
+    big = 2**53 + 1  # not representable as float64
+    background = np.array([[big, 0]], dtype=np.int64)
+    x = np.array([0, 1], dtype=np.int64)
+    masker = shap.maskers.Independent(background)
+
+    (masked,) = masker(np.array([False, True]), x)
+    assert masked.dtype == np.int64
+    assert masked[0, 0] == big
+    assert masker.data.dtype == np.int64
 
 
 def test_serialization_independent_masker_dataframe():

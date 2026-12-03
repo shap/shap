@@ -68,10 +68,6 @@ class Tabular(Masker):
             )
             data = utils.sample(data, max_samples)
 
-        # the masked buffers take the background dtype, so an integer background would truncate float inputs
-        if getattr(getattr(data, "dtype", None), "kind", None) in ("b", "i", "u"):
-            data = data.astype(np.float64)
-
         self.data = data
         self.clustering = clustering
         self.partition = partition
@@ -119,6 +115,13 @@ class Tabular(Masker):
         # make sure we are given a single sample
         if len(x.shape) != 1 or x.shape[0] != self.data.shape[1]:
             raise DimensionError("The input passed for tabular masking does not match the background data shape!")
+
+        # the masked buffers take the background dtype, so upcast them when the input needs a wider dtype
+        # (e.g. float inputs with an integer background would otherwise be truncated)
+        dtype = np.result_type(self.data.dtype, x.dtype)
+        if dtype != self.data.dtype:
+            self.data = self.data.astype(dtype)
+            self._masked_data = self._masked_data.astype(dtype)
 
         # if mask is an array of integers then we are doing delta masking
         if np.issubdtype(mask.dtype, np.integer):
