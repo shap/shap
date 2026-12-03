@@ -114,17 +114,11 @@ def _xgboost_cat_unsupported(model: TreeEnsemble) -> None:
         )
 
 
-def _categorical_unsupported(model: TreeEnsemble, feature_perturbation: str, X: Any) -> None:
-    # Raise where shap's own algorithms raised before supporting categorical splits: for
-    # interventional values, and for XGBoost models.
-    if feature_perturbation == "interventional":
-        categorical = model.threshold_types > 0
-    else:
-        categorical = model.threshold_types == 2
-    if not np.any(categorical):
-        return
+def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
+    """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
+    categorical = model.threshold_types > 0
     # A categorical split's threshold is the sum of 2 ** (code - 1) over its category codes, which
-    # double precision holds exactly for the codes 0 to 52. A code above 52 makes it reach 2 ** 52.
+    # double precision holds exactly for the codes 0 to 52.
     if np.any(model.thresholds[categorical] >= 2**52):
         raise NotImplementedError(
             "Categorical splits on category codes above 52 are not yet supported by shap's own"
@@ -132,14 +126,25 @@ def _categorical_unsupported(model: TreeEnsemble, feature_perturbation: str, X: 
             " and no background data."
         )
     # The models split on category codes, while shap reads a pandas categorical column's categories.
-    if isinstance(X, pd.DataFrame) and any(
+    # LightGBM uses the codes of every pandas categorical column, also where it splits on them as numbers.
+    include_pandas_categorical_column = isinstance(X, pd.DataFrame) and any(
         isinstance(dtype, pd.CategoricalDtype) and not dtype.categories.equals(pd.RangeIndex(len(dtype.categories)))
         for dtype in X.dtypes
-    ):
+    )
+    if (np.any(categorical) or model.model_type == "lightgbm") and include_pandas_categorical_column:
         raise NotImplementedError(
             "Pandas categorical columns whose categories are not their codes 0, 1, 2, ... are not yet"
             " supported by shap's own algorithms. You can pass the category codes instead, or use"
             ' TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
+        )
+    # A model built with missing=0 makes XGBoost read a 0 as "no value". It then follows the split's
+    # missing branch, while shap's own algorithms would read the 0 as an ordinary value, or as category 0.
+    missing = getattr(model, "_xgb_dmatrix_props", {}).get("missing")
+    if missing is not None and not np.isnan(missing):
+        raise NotImplementedError(
+            f"This XGBoost model was built with missing={missing}, so XGBoost reads {missing} as 'no value', while"
+            " shap's own algorithms would read it as an ordinary value. This is not yet supported. You can still"
+            ' use TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
         )
 
 
@@ -336,6 +341,8 @@ class TreeExplainer(Explainer):
         else:
             self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
         self.model_output = model_output
+        if self.data is not None and self.model.trees is not None:
+            _categorical_or_custom_missing_value_unsupported(self.model, masker)
         # self.model_output = self.model.model_output # this allows the TreeEnsemble to translate model outputs types by how it loads the model
 
         # check for unsupported combinations of feature_perturbation and model_outputs
@@ -752,7 +759,7 @@ class TreeExplainer(Explainer):
             if phi is not None:
                 return phi
 
-        _categorical_unsupported(self.model, self.feature_perturbation, X)
+        _categorical_or_custom_missing_value_unsupported(self.model, X)
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
@@ -939,6 +946,7 @@ class TreeExplainer(Explainer):
                 self.expected_value = getattr(self, "expected_value", phi[0, -1, -1])
                 return phi[:, :-1, :-1]
 
+        _categorical_or_custom_missing_value_unsupported(self.model, X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
         # run the core algorithm using the C extension
         assert_import("cext")

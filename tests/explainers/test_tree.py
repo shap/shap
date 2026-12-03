@@ -3507,9 +3507,28 @@ def test_interventional_categorical_codes_above_52_raise(library):
         model = xgboost.XGBRegressor(n_estimators=2, enable_categorical=True, feature_types=["c"])
         model.fit(X, y)
 
-    explainer = shap.TreeExplainer(model, X[:10], feature_perturbation="interventional")
     with pytest.raises(NotImplementedError, match="above 52"):
-        explainer.shap_values(X[:5])
+        shap.TreeExplainer(model, X[:10], feature_perturbation="interventional")
+
+
+def test_pandas_categorical_column_with_non_code_categories_raises():
+    xgboost = pytest.importorskip("xgboost")
+    X = pd.DataFrame({"c": pd.Categorical(np.repeat([10, 20, 30], 20))})
+    y = np.repeat([1.0, 2.0, 3.0], 20)
+    model = xgboost.XGBRegressor(n_estimators=2, enable_categorical=True).fit(X, y)
+
+    with pytest.raises(NotImplementedError, match="Pandas categorical columns"):
+        shap.TreeExplainer(model, X)
+
+
+def test_xgboost_custom_missing_value_raises():
+    xgboost = pytest.importorskip("xgboost")
+    X = np.repeat([0.0, 1.0, 2.0], 20)[:, None]
+    y = np.repeat([1.0, 2.0, 3.0], 20)
+    model = xgboost.XGBRegressor(n_estimators=2, missing=0.0).fit(X, y)
+
+    with pytest.raises(NotImplementedError, match="built with missing=0.0"):
+        shap.TreeExplainer(model, X)
 
 
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
