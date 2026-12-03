@@ -90,7 +90,6 @@ class GPUTreeExplainer(TreeExplainer):
         )
 
         model = self.model
-        # GPUTreeExplainer cannot evaluate XGBoost's categorical splits (threshold type 2) yet.
         if np.any(model.threshold_types == 2):
             raise NotImplementedError(
                 "Categorical splits of XGBoost models are not yet supported by GPUTreeExplainer."
