@@ -118,17 +118,16 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
             " and no background data."
         )
     # The models split on category codes, while shap reads a pandas categorical column's categories.
-    # LightGBM uses the codes of every pandas categorical column, also where it splits on them as numbers.
+    # For XGBoost and LightGBM models, _pandas_categories_to_codes replaces them by the codes.
     dtypes = X.dtypes if isinstance(X, pd.DataFrame) else getattr(X, "data_dtypes", [])  # X can be a masker
     include_pandas_categorical_column = any(
         isinstance(dtype, pd.CategoricalDtype) and not dtype.categories.equals(pd.RangeIndex(len(dtype.categories)))
         for dtype in dtypes
     )
-    if (np.any(categorical) or model.model_type == "lightgbm") and include_pandas_categorical_column:
+    if np.any(categorical) and model.model_type not in ("xgboost", "lightgbm") and include_pandas_categorical_column:
         raise NotImplementedError(
-            "Pandas categorical columns whose categories are not their codes 0, 1, 2, ... are not yet"
-            " supported by shap's own algorithms. You can pass the category codes instead, or use"
-            ' TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
+            "Pandas categorical columns whose categories are not their codes 0, 1, 2, ... are only supported"
+            " for XGBoost and LightGBM models. You can pass the category codes instead."
         )
     # A model built with missing=0 makes XGBoost read a 0 as "no value". It then follows the split's
     # missing branch, while shap's own algorithms would read the 0 as an ordinary value, or as category 0.
@@ -139,6 +138,47 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
             " shap's own algorithms would read it as an ordinary value. This is not yet supported. You can still"
             ' use TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
         )
+
+
+def _pandas_categories_to_codes(model: Any, X: pd.DataFrame) -> pd.DataFrame:
+    """Replace the pandas categorical columns of X by the category codes that the model was trained on.
+
+    Only XGBoost and LightGBM models keep these categories, so X is returned as it is for any other
+    model. ``model`` is the model, its booster or its TreeEnsemble.
+    """
+    columns = np.flatnonzero([isinstance(dtype, pd.CategoricalDtype) for dtype in X.dtypes])
+    if len(columns) == 0:
+        return X
+    model = getattr(model, "original_model", model)
+    booster = model.get_booster() if hasattr(model, "get_booster") else getattr(model, "booster_", model)
+    if safe_isinstance(booster, "xgboost.core.Booster"):
+        import xgboost
+
+        # XGBoost saves the training categories from version 3.1. With them as its reference, the
+        # DMatrix holds the training codes of X. It does not store missing values.
+        categories = booster.get_categories() if hasattr(booster, "get_categories") else None
+        reference = None if categories is None or categories.empty() else categories
+        data = xgboost.DMatrix(X, feature_types=reference, enable_categorical=True).get_data()[:, columns].tocoo()
+        codes = np.full(data.shape, np.nan)
+        codes[data.row, data.col] = data.data
+    elif safe_isinstance(booster, "lightgbm.basic.Booster"):
+        # LightGBM saves the training categories of the pandas categorical columns.
+        train_categories = booster.pandas_categorical
+        if train_categories is None:  # the model was not trained on a DataFrame
+            train_categories = [X.dtypes.iloc[column].categories for column in columns]
+        codes = np.column_stack(
+            [
+                X.iloc[:, column].cat.set_categories(categories).cat.codes
+                for column, categories in zip(columns, train_categories, strict=True)
+            ]
+        ).astype(np.float64)
+        codes[codes < 0] = np.nan  # a missing value, or a category that the model was not trained on
+    else:
+        return X
+    X = X.copy(deep=False)
+    for i, column in enumerate(columns):
+        X.isetitem(column, codes[:, i])
+    return X
 
 
 class TreeExplainer(Explainer):
@@ -278,6 +318,13 @@ class TreeExplainer(Explainer):
 
         if type(self.masker) is maskers.Independent:
             data = self.masker.data
+            dtypes = getattr(self.masker, "data_dtypes", [])
+            if any(isinstance(dtype, pd.CategoricalDtype) for dtype in dtypes):
+                # The masker holds the values of a DataFrame without their dtypes.
+                frame = pd.DataFrame(data, columns=self.masker.feature_names).astype(dtypes)
+                codes = _pandas_categories_to_codes(model, frame)
+                if codes is not frame:
+                    data = codes.to_numpy(dtype=np.float64, na_value=np.nan)
         elif masker is not None:
             raise InvalidMaskerError(f"Unsupported masker type: {str(type(self.masker))}!")
 
@@ -370,7 +417,7 @@ class TreeExplainer(Explainer):
                 raise ExplainerError(
                     "TreeExplainer could not evaluate the model on the background data, which usually means that it"
                     " holds values that are not numbers. For XGBoost and LightGBM models, pass a categorical column as"
-                    " its category codes. Otherwise use"
+                    " a pandas categorical or as its category codes. Otherwise use"
                     ' shap.TreeExplainer(model, feature_perturbation="tree_path_dependent") with no background data.'
                 )
             if hasattr(self.expected_value, "__len__") and len(self.expected_value) == 1:
@@ -515,6 +562,8 @@ class TreeExplainer(Explainer):
 
         if tree_limit < 0 or tree_limit > self.model.values.shape[0]:
             tree_limit = self.model.values.shape[0]
+        if isinstance(X, pd.DataFrame):
+            X = _pandas_categories_to_codes(self.model, X)
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
             X = X.to_numpy(dtype=self.model.input_dtype, na_value=np.nan)
@@ -1833,6 +1882,8 @@ class TreeEnsemble:
         if tree_limit is None:
             tree_limit = -1 if self.tree_limit is None else self.tree_limit
 
+        if isinstance(X, pd.DataFrame):
+            X = _pandas_categories_to_codes(self, X)
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
