@@ -152,8 +152,6 @@ inline transform_f get_transform(unsigned model_transform) {
     return transform;
 }
 
-// Categorical splits send the categories in their set left (threshold type 1, LightGBM) or right
-// (threshold type 2, XGBoost).
 inline bool category_in_threshold(tfloat threshold, tfloat category) {
     // The threshold is the sum of 2^(c - 1) over the split's categories c (category 0 adds 0.5),
     // so doubling it gives a mask with bit c set for each category c.
@@ -181,8 +179,6 @@ inline tfloat *tree_predict(unsigned i, const TreeEnsemble &trees, const tfloat 
         } else if (trees.threshold_types[pos] == 0 && x[feature] <= trees.thresholds[pos]) {
             node = trees.children_left[pos];
         } else if (trees.threshold_types[pos] == 1 && category_in_threshold(trees.thresholds[pos], x[feature])) {
-            node = trees.children_left[pos];
-        } else if (trees.threshold_types[pos] == 2 && !category_in_threshold(trees.thresholds[pos], x[feature])) {
             node = trees.children_left[pos];
         } else {
             node = trees.children_right[pos];
@@ -248,8 +244,6 @@ inline void tree_update_weights(unsigned i, TreeEnsemble &trees, const tfloat *x
             node = trees.children_left[pos];
         } else if (trees.threshold_types[pos] == 1 && category_in_threshold(trees.thresholds[pos], x[feature])) {
             node = trees.children_left[pos];
-        } else if (trees.threshold_types[pos] == 2 && !category_in_threshold(trees.thresholds[pos], x[feature])) {
-            node = trees.children_left[pos];
         }
          else {
             node = trees.children_right[pos];
@@ -288,8 +282,6 @@ inline void tree_saabas(tfloat *out, const TreeEnsemble &tree, const Explanation
         } else if (tree.threshold_types[curr_node] == 0 && data.X[feature] <= tree.thresholds[curr_node]) {
             next_node = tree.children_left[curr_node];
         } else if (tree.threshold_types[curr_node] == 1 && category_in_threshold(tree.thresholds[curr_node], data.X[feature])) {
-            next_node = tree.children_left[curr_node];
-        } else if (tree.threshold_types[curr_node] == 2 && !category_in_threshold(tree.thresholds[curr_node], data.X[feature])) {
             next_node = tree.children_left[curr_node];
         } else {
             next_node = tree.children_right[curr_node];
@@ -445,8 +437,6 @@ inline void tree_shap_recursive(const unsigned num_outputs, const int *children_
             hot_index = children_left[node_index];
         } else if (type == 1 && category_in_threshold(thresholds[node_index], x[split_index])) {
             hot_index = children_left[node_index];
-        } else if (type == 2 && !category_in_threshold(thresholds[node_index], x[split_index])) {
-            hot_index = children_left[node_index];
         }
         else {
             hot_index = children_right[node_index];
@@ -567,7 +557,6 @@ struct Node {
 // Whether a value that is not missing goes to the right child of the node (see tree_predict).
 inline bool goes_right(const Node &node, tfloat value) {
     if (node.thres_type == 1) return !category_in_threshold(node.thres, value);
-    if (node.thres_type == 2) return category_in_threshold(node.thres, value);
     return value > node.thres;
 }
 

@@ -2538,12 +2538,14 @@ class XGBTreeModelLoader:
             tree_categories = self.parse_categories(cat_nodes, cat_segments, cat_sizes, cats, self.node_cleft[-1])
             self.categories.append(tree_categories)
 
-            # XGBoost sends the categories in a split's set right (threshold type 2). Encode the set
-            # as the LightGBM parser does, as the sum of 2 ** (cat - 1).
+            # XGBoost sends the categories in a split's set right and LightGBM sends them left. Swap the
+            # children to match LightGBM, and encode the set as its parser does, as the sum of 2 ** (cat - 1).
+            cleft, cright = self.node_cleft[-1], self.node_cright[-1]
             for node in np.flatnonzero(split_types == 1):
                 cats = tree_categories[node]
                 thresholds[node] = sum(2.0 ** (cat - 1) for cat in cats) if max(cats) <= MAX_CATEGORY_CODE else np.inf
-                threshold_types[node] = 2
+                threshold_types[node] = 1
+                cleft[node], cright[node] = cright[node], cleft[node]
 
     @staticmethod
     def parse_categories(
