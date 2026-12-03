@@ -368,9 +368,10 @@ class TreeExplainer(Explainer):
                 self.expected_value = self.model.predict(self.data).mean(0)  # type: ignore[union-attr]
             except ValueError:
                 raise ExplainerError(
-                    "Currently TreeExplainer can only handle models with categorical splits when "
-                    'feature_perturbation="tree_path_dependent" and no background data is passed. Please try again using '
-                    'shap.TreeExplainer(model, feature_perturbation="tree_path_dependent").'
+                    "TreeExplainer could not evaluate the model on the background data, which usually means that it"
+                    " holds values that are not numbers. For XGBoost and LightGBM models, pass a categorical column as"
+                    " its category codes. Otherwise use"
+                    ' shap.TreeExplainer(model, feature_perturbation="tree_path_dependent") with no background data.'
                 )
             if hasattr(self.expected_value, "__len__") and len(self.expected_value) == 1:
                 self.expected_value = self.expected_value[0]
