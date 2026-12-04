@@ -100,6 +100,7 @@ test = [
   # See GH #3707, #3768, 3922
   "numpy>=2.0",
   "causalml>=0.17.0",
+  "interpret-core",  # EBM tests in tests/explainers/test_additive.py
   "scikit-learn",
   "selenium",  # needed to test the javascript based plots
   # performance monitoring for time-critical explainers
