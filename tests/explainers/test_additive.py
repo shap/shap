@@ -67,3 +67,26 @@ def test_explicit_algorithm_on_ebm(classification_data):
 
     assert isinstance(explainer, shap.explainers.PermutationExplainer)
     assert explainer(X[:2]).values.shape == (2, 4)
+
+
+def test_explainer_on_log_link_ebm_regressor(regression_data):
+    """predict() isn't additive for objective="rmse_log", so the additive fast path must not be used."""
+    X, y = regression_data
+    model = glassbox.ExplainableBoostingRegressor(interactions=0, objective="rmse_log", outer_bags=1, random_state=0)
+    model.fit(X, np.abs(y) + 1)
+
+    explainer = shap.Explainer(model, X)
+    sv = explainer(X[:5])
+
+    assert not isinstance(explainer, shap.explainers.AdditiveExplainer)
+    np.testing.assert_allclose(sv.values.sum(1) + sv.base_values, model.predict(X[:5]), rtol=1e-6)
+
+
+def test_explainer_on_ebm_with_partition_masker(classification_data):
+    X, y = classification_data
+    model = glassbox.ExplainableBoostingClassifier(interactions=0, outer_bags=1, random_state=0).fit(X, y)
+
+    explainer = shap.Explainer(model, shap.maskers.Partition(X))
+
+    assert not isinstance(explainer, shap.explainers.AdditiveExplainer)
+    assert explainer(X[:2]).values.shape == (2, 4)

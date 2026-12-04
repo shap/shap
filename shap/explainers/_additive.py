@@ -20,6 +20,16 @@ def ebm_has_interactions(model: Any) -> bool:
     return getattr(model, "interactions", 0) != 0
 
 
+def ebm_is_additive(model: Any) -> bool:
+    """Whether an EBM's score is a plain sum of per-feature terms: no interactions, and an identity link for regressors."""
+    if ebm_has_interactions(model):
+        return False
+    if safe_isinstance(model, "interpret.glassbox.ExplainableBoostingRegressor"):
+        # e.g. objective="rmse_log" makes predict() apply exp() to the sum
+        return getattr(model, "link_", "identity") == "identity"
+    return True
+
+
 def ebm_score_function(model: Any) -> Any:
     """The callable that gives an EBM's raw additive score (log-odds for classifiers)."""
     if safe_isinstance(model, "interpret.glassbox.ExplainableBoostingClassifier"):
@@ -132,9 +142,9 @@ class AdditiveExplainer(Explainer):
 
         This is an abstract static method meant to be implemented by each subclass.
         """
-        # Interaction terms break additivity, so those EBMs go to a model-agnostic explainer instead.
+        # Anything non-additive, or a masker other than Independent, goes to a model-agnostic explainer instead.
         if safe_isinstance(model, EBM_TYPES):
-            return not ebm_has_interactions(model)
+            return safe_isinstance(masker, "shap.maskers.Independent") and ebm_is_additive(model)
 
         return False
 
