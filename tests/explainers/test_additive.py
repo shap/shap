@@ -69,6 +69,29 @@ def test_explicit_algorithm_on_ebm(classification_data):
     assert explainer(X[:2]).values.shape == (2, 4)
 
 
+def test_explicit_additive_rejects_non_additive_ebms(classification_data, regression_data):
+    X, y = classification_data
+    with_interactions = glassbox.ExplainableBoostingClassifier(interactions=2, outer_bags=1, random_state=0).fit(X, y)
+    Xr, yr = regression_data
+    log_link = glassbox.ExplainableBoostingRegressor(interactions=0, objective="rmse_log", outer_bags=1, random_state=0)
+    log_link.fit(Xr, np.abs(yr) + 1)
+
+    for model, data in [(with_interactions, X), (log_link, Xr)]:
+        with pytest.raises(ValueError, match="interaction terms or a non-identity link"):
+            shap.Explainer(model, data, algorithm="additive")
+
+
+def test_explicit_additive_on_additive_ebm(regression_data):
+    X, y = regression_data
+    model = glassbox.ExplainableBoostingRegressor(interactions=0, outer_bags=1, random_state=0).fit(X, y)
+
+    explainer = shap.Explainer(model, X, algorithm="additive")
+    sv = explainer(X[:5])
+
+    assert isinstance(explainer, shap.explainers.AdditiveExplainer)
+    np.testing.assert_allclose(sv.values.sum(1) + sv.base_values, model.predict(X[:5]), rtol=1e-6)
+
+
 def test_explainer_on_log_link_ebm_regressor(regression_data):
     """predict() isn't additive for objective="rmse_log", so the additive fast path must not be used."""
     X, y = regression_data

@@ -77,6 +77,12 @@ class AdditiveExplainer(Explainer):
         super().__init__(model, masker, feature_names=feature_names, linearize_link=linearize_link)
 
         if safe_isinstance(model, EBM_TYPES):
+            # algorithm="additive" skips supports_model_with_masker, so check again here
+            if not ebm_is_additive(model):
+                raise ValueError(
+                    "The additive explainer can't explain this EBM exactly because it has interaction terms "
+                    "or a non-identity link. Use algorithm='auto' or 'exact' instead."
+                )
             self.model = ebm_score_function(model)
 
             if self.masker is None:
