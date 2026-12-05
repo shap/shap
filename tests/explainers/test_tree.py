@@ -506,13 +506,14 @@ def test_lightgbm_sparse_input(n_classes):
     if n_classes == 1:
         model = lightgbm.LGBMRegressor(n_estimators=10, verbose=-1).fit(x_sparse, y)
     else:
-        model = lightgbm.LGBMClassifier(n_estimators=10, verbose=-1)
-        model.fit(x_sparse, np.digitize(y, np.quantile(y, np.linspace(0, 1, n_classes + 1)[1:-1])))
+        labels = np.digitize(y, np.quantile(y, np.linspace(0, 1, n_classes + 1)[1:-1]))
+        model = lightgbm.LGBMClassifier(n_estimators=10, verbose=-1).fit(x_sparse, labels)
 
     explainer = shap.TreeExplainer(model)
     explanation = explainer(x_sparse)
     assert isinstance(explanation.values, np.ndarray)
     np.testing.assert_allclose(explanation.values, explainer(X).values)
+    np.testing.assert_allclose(explainer(x_sparse, interactions=True).values, explainer(X, interactions=True).values)
 
 
 def test_gpboost():
