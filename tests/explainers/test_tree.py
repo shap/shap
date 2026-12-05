@@ -3301,6 +3301,13 @@ def test_tree_explainer_with_sparse_input_xgboost():
             explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
         )
 
+    # One row whose feature 0 is stored twice, as 1.0 and 1.0. XGBoost reads it as 2.0.
+    x_row_with_duplicate_cells = scipy.sparse.coo_matrix(([1.0, 1.0], ([0, 0], [0, 0])), shape=(1, 4))
+    explanation = explainer(x_row_with_duplicate_cells)
+    np.testing.assert_allclose(
+        explanation.values.sum(axis=1) + explanation.base_values, model.predict(x_row_with_duplicate_cells), atol=1e-4
+    )
+
 
 def test_treelite_regressor():
     treelite = pytest.importorskip("treelite")
