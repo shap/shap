@@ -1882,8 +1882,6 @@ class TreeEnsemble:
         if tree_limit is None:
             tree_limit = -1 if self.tree_limit is None else self.tree_limit
 
-        if isinstance(X, pd.DataFrame):
-            X = _pandas_categories_to_codes(self, X)
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
