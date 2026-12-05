@@ -514,7 +514,13 @@ class TreeExplainer(Explainer):
             X = X.to_numpy(dtype=self.model.input_dtype, na_value=np.nan)
 
         if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
-            X = X.toarray()
+            if self.model.model_type == "xgboost":
+                # XGBoost reads an entry that a sparse matrix does not store as missing, not as 0
+                stored = scipy.sparse.coo_array(X)
+                X = np.full(stored.shape, np.nan)
+                X[stored.coords] = stored.data
+            else:
+                X = X.toarray()
 
         flat_output = False
         if len(X.shape) == 1:

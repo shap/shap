@@ -3272,6 +3272,23 @@ def test_tree_explainer_with_sparse_input():
         np.testing.assert_allclose(reconstructed_output, actual_output, atol=1e-5)
 
 
+def test_tree_explainer_with_sparse_input_xgboost():
+    """XGBoost reads an entry that a sparse matrix does not store as missing, not as 0."""
+    xgboost = pytest.importorskip("xgboost")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4)).round(1)
+    X[rng.random(X.shape) < 0.4] = 0.0
+    y = X[:, 0] + np.where(X[:, 1] == 0, 3.0, -1.0)
+    x_sparse = scipy.sparse.csr_matrix(X)
+    model = xgboost.XGBRegressor(n_estimators=10, max_depth=3).fit(x_sparse, y)
+
+    # With background data, shap runs its own algorithm on the sparse input
+    explanation = shap.TreeExplainer(model, X[:50])(x_sparse)
+    np.testing.assert_allclose(
+        explanation.values.sum(axis=1) + explanation.base_values, model.predict(x_sparse), atol=1e-4
+    )
+
+
 def test_treelite_regressor():
     treelite = pytest.importorskip("treelite")
     xgboost = pytest.importorskip("xgboost")
