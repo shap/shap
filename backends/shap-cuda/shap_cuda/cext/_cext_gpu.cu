@@ -154,9 +154,11 @@ void RecurseTree(
   ShapSplitCondition right_condition{threshold, inf, !is_left_default};
   if (threshold_type == 1) {
     // The threshold is the sum of 2^(c - 1) over the split's categories c, so
-    // doubling it gives the mask. GPUTreeExplainer raises for the thresholds
-    // that do not fit in it.
-    uint64_t categories = static_cast<uint64_t>(threshold * 2);
+    // doubling it gives the mask. A threshold that does not fit in it holds no
+    // category, as in category_in_threshold. GPUTreeExplainer raises for it.
+    uint64_t categories = threshold < std::ldexp(1.0, 52)
+                              ? static_cast<uint64_t>(threshold * 2)
+                              : 0;
     left_condition =
         ShapSplitCondition{-inf, inf, is_left_default,
                            CategoryConstraint::Include(categories)};
