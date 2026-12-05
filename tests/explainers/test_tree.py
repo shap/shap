@@ -3557,10 +3557,16 @@ def test_pandas_categorical_columns(library):
             explanation.values.sum(axis=1) + explanation.base_values, predict(X_explain), atol=1e-4
         )
 
-    if library == "lightgbm":  # shap computes the interaction values of LightGBM models itself
-        explainer = shap.TreeExplainer(model)
+    # Without background data, the library computes the values itself, and so does XGBoost for the
+    # interaction values. They are passed the DataFrame, also when the model is a booster.
+    for tree_model in [model, model.booster_ if library == "lightgbm" else model.get_booster()]:
+        explainer = shap.TreeExplainer(tree_model)
+        explanation = explainer(X_explain)
+        np.testing.assert_allclose(
+            explanation.values.sum(axis=1) + explanation.base_values, predict(X_explain), atol=1e-4
+        )
         interactions = explainer(X_explain, interactions=True).values
-        np.testing.assert_allclose(interactions.sum(axis=2), explainer(X_explain).values, atol=1e-5)
+        np.testing.assert_allclose(interactions.sum(axis=2), explanation.values, atol=1e-5)
 
 
 def test_pandas_categorical_column_with_non_code_categories_raises():

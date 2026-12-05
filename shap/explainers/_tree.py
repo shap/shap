@@ -638,7 +638,8 @@ class TreeExplainer(Explainer):
             if not isinstance(X, xgboost.core.DMatrix):
                 # Retrieve any DMatrix properties if they have been set on the TreeEnsemble Class
                 dmatrix_props = getattr(self.model, "_xgb_dmatrix_props", {})
-                X = xgboost.DMatrix(X, **dmatrix_props)
+                # XGBoost before 3.3 only reads pandas categorical columns with enable_categorical=True.
+                X = xgboost.DMatrix(X, **{**dmatrix_props, "enable_categorical": True})
             phi = self.model.original_model.predict(
                 X,
                 iteration_range=(0, n_iterations),
@@ -941,7 +942,7 @@ class TreeExplainer(Explainer):
             import xgboost
 
             if not isinstance(X, xgboost.core.DMatrix):
-                X = xgboost.DMatrix(X)
+                X = xgboost.DMatrix(X, enable_categorical=True)
 
             n_iterations = _xgboost_n_iterations(tree_limit, self.model.num_stacked_models)
             phi = self.model.original_model.predict(
