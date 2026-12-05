@@ -515,9 +515,10 @@ class TreeExplainer(Explainer):
 
         if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
             if self.model.model_type == "xgboost":
-                # XGBoost reads an entry that a sparse matrix does not store as missing, not as 0
-                stored = scipy.sparse.coo_array(X)
-                X = np.full(stored.shape, np.nan)
+                # XGBoost reads an entry that a sparse matrix does not store as missing, not as 0.
+                # It converts COO input to CSR, which sums the entries stored more than once.
+                stored = scipy.sparse.coo_array(X.tocsr() if X.format == "coo" else X)
+                X = np.full(stored.shape, np.nan, dtype=self.model.input_dtype)
                 X[stored.coords] = stored.data
             else:
                 X = X.toarray()

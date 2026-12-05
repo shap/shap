@@ -3287,9 +3287,15 @@ def test_tree_explainer_with_sparse_input_xgboost():
     x_stored_zeros[:100] = X[:100]
     assert not np.allclose(model.predict(x_stored_zeros), model.predict(x_sparse))
 
+    # A COO matrix that stores every entry twice, as two halves. XGBoost sums them.
+    coo = x_sparse.tocoo()
+    x_duplicates = scipy.sparse.coo_matrix(
+        (coo.data.repeat(2) / 2, (coo.row.repeat(2), coo.col.repeat(2))), shape=X.shape
+    )
+
     # With background data, shap runs its own algorithm on the sparse input
     explainer = shap.TreeExplainer(model, X[:50])
-    for x in [x_sparse, x_stored_zeros]:
+    for x in [x_sparse, x_stored_zeros, x_duplicates]:
         explanation = explainer(x)
         np.testing.assert_allclose(
             explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
