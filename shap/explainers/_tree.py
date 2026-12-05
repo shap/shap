@@ -571,7 +571,6 @@ class TreeExplainer(Explainer):
         tree_limit: int,
         approximate: bool,
         check_additivity: bool,
-        from_call: bool,
     ) -> npt.NDArray[Any] | None:
         # shortcut using the C++ version of Tree SHAP in XGBoost, LightGBM, and CatBoost
         model_output_vals = None
@@ -607,15 +606,6 @@ class TreeExplainer(Explainer):
                 phi = scipy.sparse.hstack(phi)
             if scipy.sparse.issparse(phi):
                 phi = phi.toarray()
-            # Note: the data must be joined on the last axis
-            if (
-                "objective" in self.model.original_model.params
-                and self.model.original_model.params["objective"] == "binary"
-            ):
-                if not from_call:
-                    warnings.warn(
-                        "LightGBM binary classifier with TreeExplainer shap values output has changed to a list of ndarray"
-                    )
             if phi.shape[1] != X.shape[1] + 1:
                 try:
                     phi = phi.reshape(X.shape[0], phi.shape[1] // (X.shape[1] + 1), X.shape[1] + 1)
@@ -745,7 +735,7 @@ class TreeExplainer(Explainer):
             and self.data is None
         ):
             phi = self._short_circuit_tree_path_dependent_to_external_shap_calculation(
-                X, tree_limit, approximate, check_additivity, from_call
+                X, tree_limit, approximate, check_additivity
             )
             if phi is not None:
                 return phi

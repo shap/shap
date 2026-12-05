@@ -2602,6 +2602,7 @@ def test_tree_explainer_with_lightgbm_regressor():
     assert np.abs(shap_values.sum(1) + explainer.expected_value - predictions).max() < 1e-4
 
 
+@pytest.mark.filterwarnings("error:LightGBM binary classifier")
 def test_tree_explainer_with_lightgbm_classifier():
     """Test TreeExplainer with LightGBM classifier."""
     lightgbm = pytest.importorskip("lightgbm")
