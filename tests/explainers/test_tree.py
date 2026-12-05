@@ -494,6 +494,27 @@ def test_lightgbm_nonsklearn_api_regressor():
     _common_lightgbm_nonsklearn_api(dataset=shap.datasets.adult(), params=params, validation=validation)
 
 
+@pytest.mark.parametrize("n_classes", [1, 2, 3])
+def test_lightgbm_sparse_input(n_classes):
+    """LightGBM returns sparse SHAP values for sparse input, and one matrix per class for multiclass models."""
+    lightgbm = pytest.importorskip("lightgbm")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4)).round(1)
+    X[rng.random(X.shape) < 0.4] = 0.0
+    y = X[:, 0] + np.where(X[:, 1] == 0, 3.0, -1.0)
+    x_sparse = scipy.sparse.csr_matrix(X)
+    if n_classes == 1:
+        model = lightgbm.LGBMRegressor(n_estimators=10, verbose=-1).fit(x_sparse, y)
+    else:
+        model = lightgbm.LGBMClassifier(n_estimators=10, verbose=-1)
+        model.fit(x_sparse, np.digitize(y, np.quantile(y, np.linspace(0, 1, n_classes + 1)[1:-1])))
+
+    explainer = shap.TreeExplainer(model)
+    explanation = explainer(x_sparse)
+    assert isinstance(explanation.values, np.ndarray)
+    np.testing.assert_allclose(explanation.values, explainer(X).values)
+
+
 def test_gpboost():
     gpboost = pytest.importorskip("gpboost")
     # train gpboost model

@@ -602,6 +602,11 @@ class TreeExplainer(Explainer):
         elif self.model.model_type == "lightgbm":
             assert not approximate, "approximate=True is not supported for LightGBM models!"
             phi = self.model.original_model.predict(X, num_iteration=tree_limit, pred_contrib=True)
+            # For sparse input LightGBM returns a sparse matrix, or one per class for multiclass models
+            if isinstance(phi, list):
+                phi = scipy.sparse.hstack(phi)
+            if scipy.sparse.issparse(phi):
+                phi = phi.toarray()
             # Note: the data must be joined on the last axis
             if (
                 "objective" in self.model.original_model.params
