@@ -129,6 +129,19 @@ class SamplingExplainer(KernelExplainer):
             if self.nsamples == "auto":
                 self.nsamples = 1000 * self.M
 
+            # Each varying feature needs at least 2 samples (one pair) in
+            # round 1, otherwise its estimate is silently NaN.
+            if (
+                isinstance(self.nsamples, bool)
+                or not isinstance(self.nsamples, (int, np.integer))
+                or self.nsamples < 2 * self.M
+            ):
+                emsg = (
+                    f"nsamples must be 'auto' or an integer of at least "
+                    f"2 * num_varying_features = {2 * self.M}, got {self.nsamples!r}!"
+                )
+                raise ValueError(emsg)
+
             min_samples_per_feature = kwargs.get("min_samples_per_feature", 100)
             round1_samples = self.nsamples
             round2_samples = 0
