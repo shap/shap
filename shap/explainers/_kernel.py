@@ -565,12 +565,15 @@ class KernelExplainer(Explainer):
 
     @staticmethod
     def not_equal(i: Any, j: Any) -> int:
+        # Numbers are compared exactly (rtol=0, atol=0): with the default tolerances, values such as
+        # two Unix timestamps an hour apart, or any two values on a 1e-9 scale, would count as equal
+        # and the feature would be left out of the explanation.
         number_types = (int, float, np.number)
         if isinstance(i, number_types) and isinstance(j, number_types):
-            return 0 if np.allclose(i, j, equal_nan=True) else 1
+            return 0 if np.allclose(i, j, rtol=0, atol=0, equal_nan=True) else 1
         elif hasattr(i, "dtype") and hasattr(j, "dtype"):
             if np.issubdtype(i.dtype, np.number) and np.issubdtype(j.dtype, np.number):
-                return 0 if np.allclose(i, j, equal_nan=True) else 1
+                return 0 if np.allclose(i, j, rtol=0, atol=0, equal_nan=True) else 1
             if np.issubdtype(i.dtype, np.bool_) and np.issubdtype(j.dtype, np.bool_):
                 return 0 if np.allclose(i, j, equal_nan=True) else 1
             return 0 if all(i == j) else 1

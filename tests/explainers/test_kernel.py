@@ -389,6 +389,10 @@ def test_non_numeric():
     assert shap.KernelExplainer.not_equal(pd.Timestamp("2017-01-01T12"), pd.Timestamp("2017-01-01T13"))
     assert shap.KernelExplainer.not_equal(pd.Period("4Q2005"), pd.Period("3Q2005"))
     assert not shap.KernelExplainer.not_equal(pd.Period("4Q2005"), pd.Period("4Q2005"))
+    # numbers within np.allclose's default tolerances still differ
+    assert shap.KernelExplainer.not_equal(1.7e9, 1.7e9 + 1)
+    assert shap.KernelExplainer.not_equal(np.array([5e-9]), np.array([[5e-9], [6e-9]]))
+    assert not shap.KernelExplainer.not_equal(np.array([5e-9, np.nan]), np.array([[5e-9, np.nan]]))
 
 
 def test_kernel_explainer_with_tensors():
