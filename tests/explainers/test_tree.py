@@ -3338,6 +3338,38 @@ def test_treelite_xgboost_float32_threshold_precision(fraction):
     np.testing.assert_allclose(actual.values, expected.values)
 
 
+@pytest.mark.parametrize("as_frame", [False, True])
+@pytest.mark.parametrize("model_class", [DecisionTreeRegressor, RandomForestClassifier])
+def test_interventional_background_uses_model_input_dtype(model_class, as_frame):
+    """The background must be routed in the model's input dtype, as X is.
+
+    sklearn routes ``float32(x) <= threshold``. 0.7 is just above float32(0.7),
+    and the split threshold below is exactly float32(0.7). Compared in float64,
+    a 0.7 background row goes right while sklearn sends it left.
+    """
+    t = float(np.float32(0.7))
+    X_train = np.array([[t - 0.0625], [t + 0.0625]])  # exact float32 values, midpoint t
+    kwargs = {"n_estimators": 1, "bootstrap": False} if model_class is RandomForestClassifier else {}
+    model = model_class(random_state=0, **kwargs).fit(X_train, [0, 1])
+    estimator = model.estimators_[0] if model_class is RandomForestClassifier else model
+    assert estimator.tree_.threshold[0] == t
+
+    background = np.array([[0.7]])
+    X = np.array([[t + 0.0625]])
+    if as_frame:
+        background, X = pd.DataFrame(background, columns=["a"]), pd.DataFrame(X, columns=["a"])
+
+    def f(Z):
+        return model.predict_proba(Z)[:, 1] if model_class is RandomForestClassifier else model.predict(Z)
+
+    explainer = shap.TreeExplainer(model, data=background, feature_perturbation="interventional")
+    sv = explainer(X)  # additivity is checked here as well
+    values = sv.values[..., 1] if sv.values.ndim == 3 else sv.values
+    base = np.atleast_1d(sv.base_values[..., 1] if sv.base_values.ndim == 2 else sv.base_values)
+    np.testing.assert_allclose(base, f(background))
+    np.testing.assert_allclose(values.sum(axis=1), f(X) - f(background))
+
+
 def test_treelite_binary_classifier():
     treelite = pytest.importorskip("treelite")
     xgboost = pytest.importorskip("xgboost")
