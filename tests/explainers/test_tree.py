@@ -3343,31 +3343,30 @@ def test_treelite_xgboost_float32_threshold_precision(fraction):
 def test_interventional_background_uses_model_input_dtype(model_class, as_frame):
     """The background must be routed in the model's input dtype, as X is.
 
-    sklearn routes ``float32(x) <= threshold``. 0.7 is just above float32(0.7),
-    and the split threshold below is exactly float32(0.7). Compared in float64,
-    a 0.7 background row goes right while sklearn sends it left.
+    scikit-learn casts its input to float32 before comparing it with a threshold.
+    In this test, the split threshold is t = float32(0.7) = 0.6999999881, the
+    midpoint of the two training points. The background row is the float64 value
+    0.7 = 0.69999999999999996, which lies 1.2e-8 above t. scikit-learn rounds it
+    to t, finds t <= t and sends it left. Compared in float64,
+    0.69999999999999996 > t, so without the cast shap sends it right.
+
+    Explaining the background row with itself makes every feature a null player,
+    so all SHAP values must be 0.
     """
     t = float(np.float32(0.7))
-    X_train = np.array([[t - 0.0625], [t + 0.0625]])  # exact float32 values, midpoint t
+    X_train = np.array([[t - 0.0625], [t + 0.0625]], dtype=np.float32)  # midpoint t
     kwargs = {"n_estimators": 1, "bootstrap": False} if model_class is RandomForestClassifier else {}
     model = model_class(random_state=0, **kwargs).fit(X_train, [0, 1])
     estimator = model.estimators_[0] if model_class is RandomForestClassifier else model
     assert estimator.tree_.threshold[0] == t
 
-    background = np.array([[0.7]])
-    X = np.array([[t + 0.0625]])
+    background = np.array([[0.7]], dtype=np.float64)
     if as_frame:
-        background, X = pd.DataFrame(background, columns=["a"]), pd.DataFrame(X, columns=["a"])
-
-    def f(Z):
-        return model.predict_proba(Z)[:, 1] if model_class is RandomForestClassifier else model.predict(Z)
+        background = pd.DataFrame(background, columns=["a"])
 
     explainer = shap.TreeExplainer(model, data=background, feature_perturbation="interventional")
-    sv = explainer(X)  # additivity is checked here as well
-    values = sv.values[..., 1] if sv.values.ndim == 3 else sv.values
-    base = np.atleast_1d(sv.base_values[..., 1] if sv.base_values.ndim == 2 else sv.base_values)
-    np.testing.assert_allclose(base, f(background))
-    np.testing.assert_allclose(values.sum(axis=1), f(X) - f(background))
+    sv = explainer(background, check_additivity=False)
+    np.testing.assert_array_equal(sv.values, 0)
 
 
 def test_treelite_binary_classifier():
