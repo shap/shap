@@ -48,7 +48,12 @@ def causalml_synth_data():
     Thus, a causal tree estimates Y_hat|X,T=t, where t={0, 1,..., n}.
     The simplest case is when T = {0, 1}, 0 - no treatment, 1 - some treatment.
     """
-    dataset = pytest.importorskip("causalml.dataset")
+    try:
+        dataset = pytest.importorskip("causalml.dataset")
+    except TypeError as e:
+        # causalml <= 0.18 passes `penalty` to LogisticRegressionCV at import time,
+        # which scikit-learn 1.10 removed. Skip until causalml supports scikit-learn 1.10.
+        pytest.skip(f"causalml cannot be imported with this scikit-learn version: {e}")
 
     data_mode = 1  # Basic synthetic data mode with a difficult nuisance components and an easy treatment effect
     sigma = 0.1  # Synthetic standard deviation of the error term
