@@ -434,7 +434,7 @@ class KernelExplainer(Explainer):
                     self.nsamples = self.max_samples
 
             # reserve space for some of our computations
-            self.allocate()
+            self.allocate(instance.x.dtype)
 
             # weight the different subset sizes
             num_subset_sizes = int(np.ceil((self.M - 1) / 2.0))
@@ -585,10 +585,16 @@ class KernelExplainer(Explainer):
     def _numbers_equal(i: Any, j: Any) -> bool:
         """Return True if all numbers in i and j are exactly equal, with NaN equal to NaN."""
         i, j = np.asarray(i), np.asarray(j)
+        if {i.dtype.kind, j.dtype.kind} in ({"i", "f"}, {"u", "f"}):
+            # NumPy compares an integer with a float in float64, so integers above 2**53 would match
+            # their rounded value; Python compares int and float exactly
+            equal = i.astype(object) == j.astype(object)
+        else:
+            equal = i == j
         # np.isnan only accepts floating and complex dtypes (Python ints above int64 give object arrays)
         i_nan = np.isnan(i) if np.issubdtype(i.dtype, np.inexact) else False
         j_nan = np.isnan(j) if np.issubdtype(j.dtype, np.inexact) else False
-        return bool(np.all((i == j) | (i_nan & j_nan)))
+        return bool(np.all(equal | (i_nan & j_nan)))
 
     def varying_groups(self, x: npt.NDArray[Any] | scipy.sparse.spmatrix) -> npt.NDArray[np.intp]:
         if not scipy.sparse.issparse(x):
@@ -632,7 +638,10 @@ class KernelExplainer(Explainer):
             varying_indices = varying_indices[mask]
             return varying_indices
 
-    def allocate(self) -> None:
+    def allocate(self, x_dtype: npt.DTypeLike | None = None) -> None:
+        # The synthetic rows mix background and instance values, so their dtype must hold both: an
+        # integer background would otherwise truncate the values of a float instance
+        dtype = self.data.data.dtype if x_dtype is None else np.result_type(self.data.data.dtype, x_dtype)
         if scipy.sparse.issparse(self.data.data):
             # We tile the sparse matrix in csr format but convert it to lil
             # for performance when adding samples
@@ -642,7 +651,7 @@ class KernelExplainer(Explainer):
             rows = data_rows * self.nsamples
             shape = rows, data_cols
             if nnz == 0:
-                self.synth_data = scipy.sparse.csr_matrix(shape, dtype=self.data.data.dtype).tolil()
+                self.synth_data = scipy.sparse.csr_matrix(shape, dtype=dtype).tolil()
             else:
                 data = self.data.data.data
                 indices = self.data.data.indices
@@ -654,11 +663,11 @@ class KernelExplainer(Explainer):
                     new_indptrs.append(indptr_wo_last + (i * last_indptr_idx))
                 new_indptrs.append(indptr + ((self.nsamples - 1) * last_indptr_idx))
                 new_indptr = np.concatenate(new_indptrs)
-                new_data = np.tile(data, self.nsamples)
+                new_data = np.tile(data, self.nsamples).astype(dtype, copy=False)
                 new_indices = np.tile(indices, self.nsamples)
                 self.synth_data = scipy.sparse.csr_matrix((new_data, new_indices, new_indptr), shape=shape).tolil()
         else:
-            self.synth_data = np.tile(self.data.data, (self.nsamples, 1))
+            self.synth_data = np.tile(self.data.data, (self.nsamples, 1)).astype(dtype, copy=False)
 
         self.maskMatrix = np.zeros((self.nsamples, self.M))
         self.kernelWeights = np.zeros(self.nsamples)
