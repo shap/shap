@@ -364,42 +364,29 @@ def test_categorical_split_matches_binary_feature():
 def test_categorical_splits_on_codes_0_to_52(library):
     """GPU SHAP values match the CPU ones for categorical splits on the category codes 0 to 52."""
     rng = np.random.default_rng(0)
-    n_categories = MAX_CATEGORY_CODE + 1
-    X = rng.normal(size=(3000, 4))
-    X[:, 2] = rng.integers(0, n_categories, size=3000)
-    effect = rng.normal(scale=2.0, size=n_categories)
+    codes = np.arange(MAX_CATEGORY_CODE + 1)
+    X = np.column_stack([rng.choice(codes, size=1000), rng.normal(size=1000)])
+    effect = rng.normal(scale=2.0, size=len(codes))
     effect[[0, MAX_CATEGORY_CODE]] = [-8.0, 8.0]  # so that the splits use the lowest and highest codes
-    y = effect[X[:, 2].astype(int)] * (1 + 0.5 * X[:, 0]) + X[:, 1]
-    X_explain, background = X[: n_categories + 1].copy(), X[-100:]
-    X_explain[:, 2] = [*range(n_categories), np.nan]
+    y = effect[X[:, 0].astype(int)] * (1 + X[:, 1])
+    X_explain = np.column_stack([[*codes, np.nan], X[: len(codes) + 1, 1]])
 
     if library == "lightgbm":
         lightgbm = pytest.importorskip("lightgbm")
-        model = lightgbm.LGBMRegressor(
-            n_estimators=20, num_leaves=8, min_data_per_group=5, max_cat_threshold=64, verbose=-1
-        )
-        model.fit(X, y, categorical_feature=[2])
+        model = lightgbm.LGBMRegressor(n_estimators=20, verbose=-1).fit(X, y, categorical_feature=[0])
     else:
         xgboost = pytest.importorskip("xgboost")
-        model = xgboost.XGBRegressor(
-            n_estimators=20, max_depth=3, enable_categorical=True, feature_types=["q", "q", "c", "q"]
-        )
-        model.fit(X, y)
+        model = xgboost.XGBRegressor(n_estimators=20, enable_categorical=True, feature_types=["c", "q"]).fit(X, y)
 
-    gpu_explainer, cpu_explainer = shap.GPUTreeExplainer(model), shap.TreeExplainer(model)
     # Category 0 adds 0.5 to a split's threshold, and category 52 adds 2 ** 51.
-    thresholds = gpu_explainer.model.thresholds[gpu_explainer.model.threshold_types > 0]
+    ensemble = shap.TreeExplainer(model).model
+    thresholds = ensemble.thresholds[ensemble.threshold_types > 0]
     assert (thresholds % 1 == 0.5).any() and (thresholds >= 2 ** (MAX_CATEGORY_CODE - 1)).any()
 
-    np.testing.assert_allclose(gpu_explainer(X_explain).values, cpu_explainer(X_explain).values, atol=1e-4)
-    np.testing.assert_allclose(
-        gpu_explainer(X_explain, interactions=True).values,
-        cpu_explainer(X_explain, interactions=True).values,
-        atol=1e-4,
-    )
-
-    gpu_explainer, cpu_explainer = shap.GPUTreeExplainer(model, background), shap.TreeExplainer(model, background)
-    np.testing.assert_allclose(gpu_explainer(X_explain).values, cpu_explainer(X_explain).values, atol=1e-4)
+    for data, interactions in [(None, False), (None, True), (X[-100:], False)]:
+        gpu_values = shap.GPUTreeExplainer(model, data)(X_explain, interactions=interactions).values
+        cpu_values = shap.TreeExplainer(model, data)(X_explain, interactions=interactions).values
+        np.testing.assert_allclose(gpu_values, cpu_values, atol=1e-4)
 
 
 def test_categorical_codes_above_52_raise():
