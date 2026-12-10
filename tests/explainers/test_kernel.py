@@ -393,6 +393,9 @@ def test_non_numeric():
     assert shap.KernelExplainer.not_equal(1.7e9, 1.7e9 + 1)
     assert shap.KernelExplainer.not_equal(np.array([5e-9]), np.array([[5e-9], [6e-9]]))
     assert not shap.KernelExplainer.not_equal(np.array([5e-9, np.nan]), np.array([[5e-9, np.nan]]))
+    # integers above 2**53, which float64 cannot tell apart
+    assert shap.KernelExplainer.not_equal(2**53 + 1, 2**53)
+    assert shap.KernelExplainer.not_equal(np.array([2**53 + 1]), np.array([[2**53]]))
 
 
 def test_kernel_explainer_with_tensors():

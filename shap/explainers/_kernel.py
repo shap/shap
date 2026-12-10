@@ -565,20 +565,30 @@ class KernelExplainer(Explainer):
 
     @staticmethod
     def not_equal(i: Any, j: Any) -> int:
-        # Numbers are compared exactly (rtol=0, atol=0): with the default tolerances, values such as
-        # two Unix timestamps an hour apart, or any two values on a 1e-9 scale, would count as equal
-        # and the feature would be left out of the explanation.
+        # Numbers are compared exactly, not with a tolerance: with the default tolerances, values such
+        # as two Unix timestamps an hour apart, or any two values on a 1e-9 scale, would count as equal
+        # and the feature would be left out of the explanation. np.allclose is not used even with
+        # rtol=0 and atol=0, because it converts integers to float64 and so loses integers above 2**53.
         number_types = (int, float, np.number)
         if isinstance(i, number_types) and isinstance(j, number_types):
-            return 0 if np.allclose(i, j, rtol=0, atol=0, equal_nan=True) else 1
+            return 0 if KernelExplainer._numbers_equal(i, j) else 1
         elif hasattr(i, "dtype") and hasattr(j, "dtype"):
             if np.issubdtype(i.dtype, np.number) and np.issubdtype(j.dtype, np.number):
-                return 0 if np.allclose(i, j, rtol=0, atol=0, equal_nan=True) else 1
+                return 0 if KernelExplainer._numbers_equal(i, j) else 1
             if np.issubdtype(i.dtype, np.bool_) and np.issubdtype(j.dtype, np.bool_):
                 return 0 if np.allclose(i, j, equal_nan=True) else 1
             return 0 if all(i == j) else 1
         else:
             return 0 if i == j else 1
+
+    @staticmethod
+    def _numbers_equal(i: Any, j: Any) -> bool:
+        """Return True if all numbers in i and j are exactly equal, with NaN equal to NaN."""
+        i, j = np.asarray(i), np.asarray(j)
+        # np.isnan only accepts floating and complex dtypes (Python ints above int64 give object arrays)
+        i_nan = np.isnan(i) if np.issubdtype(i.dtype, np.inexact) else False
+        j_nan = np.isnan(j) if np.issubdtype(j.dtype, np.inexact) else False
+        return bool(np.all((i == j) | (i_nan & j_nan)))
 
     def varying_groups(self, x: npt.NDArray[Any] | scipy.sparse.spmatrix) -> npt.NDArray[np.intp]:
         if not scipy.sparse.issparse(x):
@@ -610,10 +620,11 @@ class KernelExplainer(Explainer):
                     background_data_rows = data_rows[nonzero_rows]
                     if scipy.sparse.issparse(background_data_rows):
                         background_data_rows = background_data_rows.toarray()
-                    num_mismatches = np.sum(np.abs(background_data_rows - x[0, varying_index]) > 1e-7)
+                    # exact comparison, as in not_equal
+                    x_value = x[0, [varying_index]][0, 0]
                     # Note: If feature column non-zero but some background zero, can't remove index
-                    if num_mismatches == 0 and not (
-                        np.abs(x[0, [varying_index]][0, 0]) > 1e-7 and len(nonzero_rows) < data_rows.shape[0]
+                    if self._numbers_equal(background_data_rows, x_value) and not (
+                        x_value != 0 and len(nonzero_rows) < data_rows.shape[0]
                     ):
                         remove_unvarying_indices.append(i)
             mask = np.ones(len(varying_indices), dtype=bool)
