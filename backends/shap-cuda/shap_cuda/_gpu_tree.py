@@ -5,6 +5,7 @@ import shap
 from packaging.version import parse as _parse_version
 from shap.explainers._tree import (
     TreeExplainer,
+    _categorical_or_custom_missing_value_unsupported,
     feature_perturbation_codes,
     output_transform_codes,
 )
@@ -85,16 +86,12 @@ class GPUTreeExplainer(TreeExplainer):
         """
         assert not approximate, "approximate not supported"
 
+        _categorical_or_custom_missing_value_unsupported(self.model, X)
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
 
         model = self.model
-        if model.model_type == "xgboost" and np.any(model.threshold_types == 1):
-            raise NotImplementedError(
-                "Categorical splits of XGBoost models are not yet supported by GPUTreeExplainer."
-                " You can still use TreeExplainer."
-            )
         transform = model.get_transform()
 
         # run the core algorithm using the C extension
@@ -174,6 +171,7 @@ class GPUTreeExplainer(TreeExplainer):
             )
         transform = "identity"
 
+        _categorical_or_custom_missing_value_unsupported(self.model, X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
         # run the core algorithm using the C extension
         assert_import("cext_gpu")

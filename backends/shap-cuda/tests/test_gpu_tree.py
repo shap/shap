@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 import shap
 import sklearn
-from shap.explainers._tree import SingleTree, TreeEnsemble
+from shap.explainers._tree import MAX_CATEGORY_CODE, SingleTree, TreeEnsemble
 from shap.utils import assert_import
 
 try:
@@ -108,20 +108,6 @@ def xgboost_multiclass_classifier():
     model = xgboost.XGBClassifier()
     model.fit(X, y)
     return model, X, model.predict(X, output_margin=True)
-
-
-def test_xgboost_cat_unsupported() -> None:
-    xgboost = pytest.importorskip("xgboost")
-    X, y = shap.datasets.adult()
-    X["Workclass"] = X["Workclass"].astype("category")
-
-    clf = xgboost.XGBClassifier(n_estimators=2, enable_categorical=True, device="cuda")
-    clf.fit(X, y)
-
-    # Prefer an explict error over silent invalid values.
-    gpu_ex = shap.GPUTreeExplainer(clf, X, feature_perturbation="interventional")
-    with pytest.raises(NotImplementedError, match="Categorical"):
-        gpu_ex.shap_values(X)
 
 
 def lightgbm_base():
@@ -372,3 +358,45 @@ def test_categorical_split_matches_binary_feature():
     np.testing.assert_allclose(bin_gpu, bin_cpu, atol=1e-5)
     np.testing.assert_allclose(cat_gpu, bin_gpu, atol=1e-5)
     np.testing.assert_allclose(cat_cpu, cat_gpu, atol=1e-5)
+
+
+@pytest.mark.parametrize("library", ["lightgbm", "xgboost"])
+def test_categorical_splits_on_codes_0_to_52(library):
+    """GPU SHAP values match the CPU ones for categorical splits on the category codes 0 to 52."""
+    rng = np.random.default_rng(0)
+    codes = np.arange(MAX_CATEGORY_CODE + 1)
+    X = np.column_stack([rng.choice(codes, size=1000), rng.normal(size=1000)])
+    effect = rng.normal(scale=2.0, size=len(codes))
+    effect[[0, MAX_CATEGORY_CODE]] = [-8.0, 8.0]  # so that the splits use the lowest and highest codes
+    y = effect[X[:, 0].astype(int)] * (1 + X[:, 1])
+    X_explain = np.column_stack([[*codes, np.nan], X[: len(codes) + 1, 1]])
+
+    if library == "lightgbm":
+        lightgbm = pytest.importorskip("lightgbm")
+        model = lightgbm.LGBMRegressor(n_estimators=20, verbose=-1).fit(X, y, categorical_feature=[0])
+    else:
+        xgboost = pytest.importorskip("xgboost")
+        model = xgboost.XGBRegressor(n_estimators=20, enable_categorical=True, feature_types=["c", "q"]).fit(X, y)
+
+    # Category 0 adds 0.5 to a split's threshold, and category 52 adds 2 ** 51.
+    ensemble = shap.TreeExplainer(model).model
+    thresholds = ensemble.thresholds[ensemble.threshold_types > 0]
+    assert (thresholds % 1 == 0.5).any() and (thresholds >= 2 ** (MAX_CATEGORY_CODE - 1)).any()
+
+    for data, interactions in [(None, False), (None, True), (X[-100:], False)]:
+        gpu_values = shap.GPUTreeExplainer(model, data)(X_explain, interactions=interactions).values
+        cpu_values = shap.TreeExplainer(model, data)(X_explain, interactions=interactions).values
+        np.testing.assert_allclose(gpu_values, cpu_values, atol=1e-4)
+
+
+def test_categorical_codes_above_52_raise():
+    lightgbm = pytest.importorskip("lightgbm")
+    X = np.repeat(np.arange(60.0), 10)[:, None]
+    y = (X[:, 0] == MAX_CATEGORY_CODE + 1).astype(float)
+    model = lightgbm.LGBMRegressor(n_estimators=2, min_data_per_group=5, min_child_samples=5, verbose=-1)
+    model.fit(X, y, categorical_feature=[0])
+
+    explainer = shap.GPUTreeExplainer(model)
+    for interactions in [False, True]:
+        with pytest.raises(NotImplementedError, match=f"above {MAX_CATEGORY_CODE}"):
+            explainer(X, interactions=interactions)
