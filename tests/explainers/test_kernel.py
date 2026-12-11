@@ -115,6 +115,32 @@ def test_kernel_shap_with_dataframe(random_seed):
     _ = explainer.shap_values(df_X)
 
 
+@pytest.mark.parametrize("model_name", ["pipeline", "pipeline_pandas_output", "xgboost", "lightgbm"])
+def test_kernel_shap_read_only_feature_names_in(model_name, random_seed):
+    """Models whose feature_names_in_ is read-only can be explained when fitted on a DataFrame."""
+    rs = np.random.RandomState(random_seed)
+    X = pd.DataFrame(rs.random((20, 3)), columns=list("abc"))
+    y = (X["a"] > 0.5).astype(int)
+    if model_name.startswith("pipeline"):
+        model = sklearn.pipeline.make_pipeline(
+            sklearn.preprocessing.StandardScaler(), sklearn.linear_model.LogisticRegression()
+        )
+        if model_name == "pipeline_pandas_output":
+            model.set_output(transform="pandas")
+    elif model_name == "xgboost":
+        model = pytest.importorskip("xgboost").XGBClassifier(n_estimators=5)
+    else:
+        model = pytest.importorskip("lightgbm").LGBMClassifier(n_estimators=5, verbose=-1)
+    model.fit(X, y)
+    explainer = shap.KernelExplainer(model.predict_proba, X.iloc[:10])
+    shap_values = explainer.shap_values(X.iloc[:2], silent=True)
+    assert shap_values.shape == (2, 3, 2)
+    np.testing.assert_allclose(
+        shap_values.sum(1) + explainer.expected_value, model.predict_proba(X.iloc[:2]), atol=1e-6
+    )
+    assert list(model.feature_names_in_) == list("abc")
+
+
 def test_kernel_shap_with_dataframe_explanation(random_seed):
     """Test with a Pandas DataFrame with Explanation API.
 
