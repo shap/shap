@@ -389,6 +389,31 @@ def test_non_numeric():
     assert shap.KernelExplainer.not_equal(pd.Timestamp("2017-01-01T12"), pd.Timestamp("2017-01-01T13"))
     assert shap.KernelExplainer.not_equal(pd.Period("4Q2005"), pd.Period("3Q2005"))
     assert not shap.KernelExplainer.not_equal(pd.Period("4Q2005"), pd.Period("4Q2005"))
+    # numbers within np.allclose's default tolerances still differ
+    assert shap.KernelExplainer.not_equal(1.7e9, 1.7e9 + 1)
+    assert shap.KernelExplainer.not_equal(np.array([5e-9]), np.array([[5e-9], [6e-9]]))
+    assert not shap.KernelExplainer.not_equal(np.array([5e-9, np.nan]), np.array([[5e-9, np.nan]]))
+    # integers above 2**53, which float64 cannot tell apart
+    assert shap.KernelExplainer.not_equal(2**53 + 1, 2**53)
+    assert shap.KernelExplainer.not_equal(np.array([2**53 + 1]), np.array([[2**53]]))
+    assert shap.KernelExplainer.not_equal(np.array([2**53 + 1]), np.array([[float(2**53)]]))
+    assert not shap.KernelExplainer.not_equal(np.array([2**53]), np.array([[float(2**53)]]))
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+@pytest.mark.parametrize("x_value", [1.5, 1 - 5e-9])
+def test_kernel_integer_background_keeps_float_instance_values(sparse, x_value):
+    """The values of a float instance are not truncated to the dtype of an integer background."""
+    background = np.array([[1, 1]], dtype=np.int64)
+    x = np.array([[x_value, x_value]])
+    if sparse:
+        background, x = scipy.sparse.csr_matrix(background), scipy.sparse.csr_matrix(x)
+
+    def model(data):
+        return np.asarray(data @ np.array([1e9, 0.0])).ravel()
+
+    shap_values = shap.KernelExplainer(model, background).shap_values(x, l1_reg=0)
+    np.testing.assert_allclose(shap_values, [[1e9 * (x_value - 1), 0]], atol=1e-3)
 
 
 def test_kernel_explainer_with_tensors():
