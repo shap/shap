@@ -1390,6 +1390,11 @@ class TreeEnsemble:
                     model.init_.class_prior_[1]
                 )  # with two classes the trees only model the second class.
                 self.tree_output = "log_odds"
+                if model.loss == "exponential":
+                    # The raw score is half the log odds, so the baseline is half the prior log odds too,
+                    # and the leaf values are not log odds either.
+                    self.base_offset *= 0.5
+                    self.tree_output = "raw_value"
             else:
                 emsg = f"Unsupported init model type: {type(model.init_)}"
                 raise InvalidModelError(emsg)

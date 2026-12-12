@@ -3655,3 +3655,24 @@ def test_treelite_lightgbm_scaled_sigmoid():
 
     sv = shap.TreeExplainer(tl_model, data=X, model_output="probability")(X)
     np.testing.assert_allclose(sv.base_values + sv.values.sum(axis=1), model.predict(X), rtol=1e-6, atol=1e-6)
+
+
+def test_tree_explainer_gradient_boosting_classifier_exponential_loss():
+    """The baseline of an exponential loss model is half the prior log odds, not the full log odds."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(150, 4))
+    y = (X[:, 0] + X[:, 1] * 2 + rng.normal(scale=0.5, size=150) > 0.5).astype(int)
+
+    model = GradientBoostingClassifier(n_estimators=15, max_depth=3, loss="exponential", random_state=0)
+    model.fit(X, y)
+    predictions = model.decision_function(X[:10])
+
+    explainer = shap.TreeExplainer(model)
+    assert np.abs(explainer.shap_values(X[:10]).sum(1) + explainer.expected_value - predictions).max() < 1e-4
+
+    explainer = shap.TreeExplainer(model, X[:50], feature_perturbation="interventional")
+    assert np.abs(explainer.shap_values(X[:10]).sum(1) + explainer.expected_value - predictions).max() < 1e-4
+
+    # the leaf values are not log odds, so the probability transform would be wrong
+    with pytest.raises(NotImplementedError):
+        shap.TreeExplainer(model, X[:50], feature_perturbation="interventional", model_output="probability")
