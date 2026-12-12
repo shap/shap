@@ -146,7 +146,8 @@ class Tabular(Masker):
             return (masked_inputs_out,), varying_rows_out
 
         # otherwise we update the whole set of masked data for a single sample
-        self._masked_data[:] = x * mask + self.data * np.invert(mask)
+        # Select directly because multiplying an unselected NaN by zero still gives NaN.
+        self._masked_data[:] = np.where(mask, x, self.data)
         self._last_mask[:] = mask
 
         if self.output_dataframe:
