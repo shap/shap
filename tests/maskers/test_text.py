@@ -268,3 +268,17 @@ def test_serialization_text_masker_collapse_mask_token():
     new_masked_output = new_masker(test_input_mask, test_text)
 
     assert original_masked_output == new_masked_output
+
+
+def test_single_token_text_partition_explainer():
+    """A text that is a single token has no clustering to build, but can still be explained."""
+    masker = shap.maskers.Text(r"\W+")
+    assert masker.clustering("hello").shape == (0, 4)
+
+    def model(texts):
+        return np.array([len(text) for text in texts], dtype=float)
+
+    explanation = shap.Explainer(model, masker, algorithm="partition")(["hello"])
+
+    assert explanation.values.shape == (1, 1)
+    assert np.allclose(explanation.values.sum(1) + explanation.base_values, model(["hello"]))

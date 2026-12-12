@@ -255,8 +255,9 @@ class Text(Masker):
 
         # use the rescaled size of the clusters as their height since the merge scores are just a
         # heuristic and not scaled well
-        pt[:, 2] = pt[:, 3]
-        pt[:, 2] /= pt[:, 2].max()
+        if len(pt) > 0:  # a single segment has nothing to merge
+            pt[:, 2] = pt[:, 3]
+            pt[:, 2] /= pt[:, 2].max()
 
         return pt
 
