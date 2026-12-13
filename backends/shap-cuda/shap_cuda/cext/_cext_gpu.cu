@@ -12,26 +12,26 @@ struct CategoryConstraint {
     return CategoryConstraint{};
   }
 
-  __host__ __device__ static CategoryConstraint Include(int categories) {
+  __host__ __device__ static CategoryConstraint Include(uint64_t categories) {
     CategoryConstraint constraint;
     constraint.has_include_categories = true;
     constraint.include_categories = categories;
     return constraint;
   }
 
-  __host__ __device__ static CategoryConstraint Exclude(int categories) {
+  __host__ __device__ static CategoryConstraint Exclude(uint64_t categories) {
     CategoryConstraint constraint;
     constraint.exclude_categories = categories;
     return constraint;
   }
 
-  __host__ __device__ static bool CategoryInMask(int categories,
+  // Bit c of the mask is set for each category c, as in category_in_threshold.
+  __host__ __device__ static bool CategoryInMask(uint64_t categories,
                                                  float category) {
-    int category_int = static_cast<int>(category);
-    if (category_int < 1) {
+    if (!(category >= 0 && category < 53)) {  // also for NaN
       return false;
     }
-    int category_flag = 1 << (category_int - 1);
+    uint64_t category_flag = uint64_t(1) << static_cast<int>(category);
     return (categories & category_flag) != 0;
   }
 
@@ -55,8 +55,8 @@ struct CategoryConstraint {
   }
 
   bool has_include_categories = false;
-  int include_categories = 0;
-  int exclude_categories = 0;
+  uint64_t include_categories = 0;
+  uint64_t exclude_categories = 0;
 };
 
 struct ShapSplitCondition {
@@ -153,7 +153,12 @@ void RecurseTree(
   ShapSplitCondition left_condition{-inf, threshold, is_left_default};
   ShapSplitCondition right_condition{threshold, inf, !is_left_default};
   if (threshold_type == 1) {
-    int categories = static_cast<int>(threshold);
+    // The threshold is the sum of 2^(c - 1) over the split's categories c, so
+    // doubling it gives the mask. A threshold that does not fit in it holds no
+    // category, as in category_in_threshold. GPUTreeExplainer raises for it.
+    uint64_t categories = threshold < std::ldexp(1.0, 52)
+                              ? static_cast<uint64_t>(threshold * 2)
+                              : 0;
     left_condition =
         ShapSplitCondition{-inf, inf, is_left_default,
                            CategoryConstraint::Include(categories)};

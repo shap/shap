@@ -152,9 +152,13 @@ inline transform_f get_transform(unsigned model_transform) {
     return transform;
 }
 
-inline bool category_in_threshold(float threshold, float category) {
-    int category_flag = (1 << (int(category) - 1));
-    return (int(threshold) & category_flag) != 0;
+inline bool category_in_threshold(tfloat threshold, tfloat category) {
+    // The threshold is the sum of 2^(c - 1) over the split's categories c (category 0 adds 0.5),
+    // so doubling it gives a mask with bit c set for each category c.
+    if (!(category >= 0 && category < 53)) return false; // also for NaN
+    if (!(threshold < std::ldexp(1.0, 52))) return false;
+    unsigned long long category_flag = 1ull << int(category);
+    return ((unsigned long long)(threshold * 2) & category_flag) != 0;
 }
 
 inline tfloat *tree_predict(unsigned i, const TreeEnsemble &trees, const tfloat *x, const bool *x_missing) {
@@ -275,7 +279,9 @@ inline void tree_saabas(tfloat *out, const TreeEnsemble &tree, const Explanation
         const unsigned feature = tree.features[curr_node];
         if (data.X_missing[feature]) {
             next_node = tree.children_default[curr_node];
-        } else if (data.X[feature] <= tree.thresholds[curr_node]) {
+        } else if (tree.threshold_types[curr_node] == 0 && data.X[feature] <= tree.thresholds[curr_node]) {
+            next_node = tree.children_left[curr_node];
+        } else if (tree.threshold_types[curr_node] == 1 && category_in_threshold(tree.thresholds[curr_node], data.X[feature])) {
             next_node = tree.children_left[curr_node];
         } else {
             next_node = tree.children_right[curr_node];
@@ -543,9 +549,16 @@ inline void tree_shap(const TreeEnsemble& tree, const ExplanationDataset &data,
 struct Node {
     int cl, cr, cd, pnode; // was int16; node indices can exceed 2^15 - 1, see GH#3486
     long feat, pfeat;
-    float thres, value;
-    char from_flag;
+    tfloat thres; // was float; rounding sent some values to the wrong child
+    float value;
+    char from_flag, thres_type;
 };
+
+// Whether a value that is not missing goes to the right child of the node (see tree_predict).
+inline bool goes_right(const Node &node, tfloat value) {
+    if (node.thres_type == 1) return !category_in_threshold(node.thres, value);
+    return value > node.thres;
+}
 
 #define FROM_NEITHER 0
 #define FROM_X_NOT_R 1
@@ -583,13 +596,12 @@ inline void tree_shap_indep(const unsigned max_depth, const unsigned num_feats,
     long feat, pfeat = -1;
     int next_xnode = -1, next_rnode = -1;
     int next_node = -1, from_child = -1;
-    float thres, pos_x = 0, neg_x = 0, pos_r = 0, neg_r = 0;
+    float pos_x = 0, neg_x = 0, pos_r = 0, neg_r = 0;
     char from_flag;
     unsigned M = 0, N = 0;
 
     Node curr_node = mytree[node];
     feat = curr_node.feat;
-    thres = curr_node.thres;
     cl = curr_node.cl;
     cr = curr_node.cr;
     cd = curr_node.cd;
@@ -608,17 +620,17 @@ inline void tree_shap_indep(const unsigned max_depth, const unsigned num_feats,
 
     if (x_missing[feat]) {
         next_xnode = cd;
-    } else if (x[feat] > thres) {
+    } else if (goes_right(curr_node, x[feat])) {
         next_xnode = cr;
-    } else if (x[feat] <= thres) {
+    } else {
         next_xnode = cl;
     }
 
     if (r_missing[feat]) {
         next_rnode = cd;
-    } else if (r[feat] > thres) {
+    } else if (goes_right(curr_node, r[feat])) {
         next_rnode = cr;
-    } else if (r[feat] <= thres) {
+    } else {
         next_rnode = cl;
     }
 
@@ -652,7 +664,6 @@ inline void tree_shap_indep(const unsigned max_depth, const unsigned num_feats,
         node = next_node;
         curr_node = mytree[node];
         feat = curr_node.feat;
-        thres = curr_node.thres;
         cl = curr_node.cl;
         cr = curr_node.cr;
         cd = curr_node.cd;
@@ -715,8 +726,8 @@ inline void tree_shap_indep(const unsigned max_depth, const unsigned num_feats,
             continue;
         }
 
-        const bool x_right = x[feat] > thres;
-        const bool r_right = r[feat] > thres;
+        const bool x_right = goes_right(curr_node, x[feat]);
+        const bool r_right = goes_right(curr_node, r[feat]);
 
         if (x_missing[feat]) {
             next_xnode = cd;
@@ -976,6 +987,7 @@ inline void dense_independent(const TreeEnsemble& trees, const ExplanationDatase
             }
 
             node_tree[j].thres = trees.thresholds[en_ind];
+            node_tree[j].thres_type = trees.threshold_types[en_ind];
             node_tree[j].feat = trees.features[en_ind];
         }
     }
