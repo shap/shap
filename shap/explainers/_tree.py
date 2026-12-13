@@ -127,9 +127,9 @@ def _hist_gradient_boosting_splits(model: Any, predictor: Any) -> tuple[npt.NDAr
         cats = np.flatnonzero((bitset[:, None] >> np.arange(32, dtype=np.uint32)) & 1)
         if preprocessor is not None:  # the codes stand for these values of the input
             cats = preprocessor.named_transformers_["encoder"].categories_[nodes["feature_idx"][node]][cats]
-        cats = cats.tolist()  # unsigned NumPy integers wrap at 0 - 1
-        in_range = set(cats) <= set(range(MAX_CATEGORY_CODE + 1))
-        thresholds[node] = sum(2.0 ** (cat - 1) for cat in cats) if in_range else np.inf
+        values = cats.tolist()  # unsigned NumPy integers wrap at 0 - 1
+        in_range = set(values) <= set(range(MAX_CATEGORY_CODE + 1))
+        thresholds[node] = sum(2.0 ** (value - 1) for value in values) if in_range else np.inf
     return np.where(nodes["is_leaf"], -2, features), thresholds
 
 
