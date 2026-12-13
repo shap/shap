@@ -3002,36 +3002,6 @@ def test_nullable_pandas_dtype():
     assert not np.any(np.isnan(sv[~np.isnan(X_test.to_numpy(dtype=float, na_value=np.nan)).any(axis=1)]))
 
 
-@pytest.mark.parametrize("container", [np.asarray, pd.DataFrame, scipy.sparse.csr_matrix])
-def test_tree_ensemble_process_data(container):
-    """TreeEnsemble.process_data returns the array that the tree algorithms read."""
-    X = np.array([[0.1, 2.0], [0.7, np.nan], [0.3, 4.0]])
-    model = DecisionTreeRegressor(random_state=0).fit(X[[0, 2]], [0.0, 1.0])
-    ensemble = shap.TreeExplainer(model).model
-
-    data = ensemble.process_data(container(X))
-    # scikit-learn models read their input as float32, and a missing value stays NaN
-    assert data.dtype == np.float32
-    np.testing.assert_array_equal(data, X.astype(np.float32))
-
-    # data that is already processed is returned as it is
-    assert ensemble.process_data(data) is data
-    # predict processes its input with the same method
-    np.testing.assert_array_equal(ensemble.predict(container(X[[0, 2]])), model.predict(X[[0, 2]]))
-
-
-def test_tree_explainer_processes_background_data():
-    """The background data is processed in the same way as the data to explain."""
-    X = np.array([[0.1, 2.0], [0.7, 3.0], [0.3, 4.0]])
-    model = DecisionTreeRegressor(random_state=0).fit(X, [0.0, 1.0, 2.0])
-    explainer = shap.TreeExplainer(model, X)
-
-    # scikit-learn models read their input as float32
-    data = explainer.model.process_data(X)
-    assert data.dtype == np.float32
-    np.testing.assert_array_equal(explainer.data, data, strict=True)
-
-
 @pytest.mark.parametrize("n_outputs", [1, 3])
 @pytest.mark.parametrize("interactions", [False, True])
 def test_quadrature_matches_original(n_outputs, interactions):

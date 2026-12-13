@@ -87,7 +87,7 @@ class GPUTreeExplainer(TreeExplainer):
         assert not approximate, "approximate not supported"
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
-        X = self.model.process_data(X)
+        X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
@@ -173,7 +173,7 @@ class GPUTreeExplainer(TreeExplainer):
         transform = "identity"
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
-        X = self.model.process_data(X)
+        X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
         # run the core algorithm using the C extension
         assert_import("cext_gpu")

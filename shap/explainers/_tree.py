@@ -360,10 +360,10 @@ class TreeExplainer(Explainer):
 
             _check_xgboost_version(xgboost.__version__)
 
-        # process the background data in the same way as the data to explain
+        # preprocess the background data in the same way as the data to explain
         if self.data is not None:
             try:
-                self.data = self.model.process_data(self.data)
+                self.data = self.model.preprocess_data(self.data)
             except ValueError:
                 raise ExplainerError(
                     "TreeExplainer could not evaluate the model on the background data, which usually means that it"
@@ -749,7 +749,7 @@ class TreeExplainer(Explainer):
                 return phi
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
-        X = self.model.process_data(X)
+        X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
@@ -933,7 +933,7 @@ class TreeExplainer(Explainer):
                 return phi[:, :-1, :-1]
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
-        X = self.model.process_data(X)
+        X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
         # run the core algorithm using the C extension
         assert_import("cext")
@@ -1049,7 +1049,6 @@ class TreeEnsemble:
     tree_output: str | None
     internal_dtype: type[np.floating[Any]]
     input_dtype: type[np.floating[Any]]
-    implicit_sparse_entry: str
     data: npt.NDArray[Any] | None
     data_missing: npt.NDArray[np.bool_] | None
     fully_defined_weighting: bool
@@ -1087,8 +1086,6 @@ class TreeEnsemble:
         self.input_dtype = (
             np.float64
         )  # for sklearn we need to use np.float32 to always get exact matches to their predictions
-        # how the model reads an entry that a sparse matrix does not store: as "zero" or as "missing"
-        self.implicit_sparse_entry = "zero"
         self.data = data
         self.data_missing = data_missing
         self.fully_defined_weighting = (
@@ -1736,7 +1733,6 @@ class TreeEnsemble:
         tree_output_name_map: dict[str, str],
     ) -> None:
         self.model_type = "xgboost"
-        self.implicit_sparse_entry = "missing"
         loader = XGBTreeModelLoader(self.original_model)
 
         self.trees = loader.get_trees(data=data, data_missing=data_missing)
@@ -1803,25 +1799,27 @@ class TreeEnsemble:
 
         return transform
 
-    def process_data(
+    def preprocess_data(
         self,
         X: npt.NDArray[Any] | pd.Series | pd.DataFrame | scipy.sparse.sparray | scipy.sparse.spmatrix,
     ) -> npt.NDArray[Any]:
         """Convert a dataset to the array that the tree algorithms read.
 
         The background data, the data to explain and the input of :meth:`predict` all go through
-        this method, so that they are processed in the same way.
+        this method, so that they are preprocessed in the same way.
 
         Parameters
         ----------
         X : numpy.ndarray, pandas.Series, pandas.DataFrame or scipy.sparse matrix
-            The dataset to process.
+            The dataset to preprocess.
 
         Returns
         -------
         numpy.ndarray
-            An array with the input dtype of the model, in which a missing value is NaN. It is
-            the array that was passed when no conversion is needed, so it must not be modified.
+            An array with the input dtype of the model, in which a missing value is NaN. The
+            preprocessing is done on a copy, so the given data is never modified. When no
+            preprocessing is needed, the input array itself is returned (not a copy), so make
+            sure that the output of this method is not modified later on.
 
         """
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
@@ -1829,7 +1827,7 @@ class TreeEnsemble:
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
 
         if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
-            if self.implicit_sparse_entry == "missing":
+            if self.model_type == "xgboost":
                 # XGBoost reads an entry that a sparse matrix does not store as missing, not as 0.
                 # It converts COO input to CSR, which sums the entries stored more than once.
                 stored = scipy.sparse.coo_array(X.tocsr() if X.format == "coo" else X)  # type: ignore[union-attr]
@@ -1875,7 +1873,7 @@ class TreeEnsemble:
         if tree_limit is None:
             tree_limit = -1 if self.tree_limit is None else self.tree_limit
 
-        X = self.process_data(X)
+        X = self.preprocess_data(X)
         flat_output = False
         if len(X.shape) == 1:
             flat_output = True
