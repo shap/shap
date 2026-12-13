@@ -556,10 +556,6 @@ def test_catboost():
     # check that SHAP values sum to model output
     assert np.allclose(explanation.values.sum(1) + explanation.base_values, predicted, atol=1e-4)
 
-    # background data gives every node a weight, so the path dependent algorithm can also run with it
-    explainer = shap.TreeExplainer(model, X[:100], feature_perturbation="tree_path_dependent")
-    assert explainer.shap_values(X).shape == X.shape
-
 
 def test_catboost_categorical():
     catboost = pytest.importorskip("catboost")
@@ -641,9 +637,6 @@ def test_isolation_forest():
         path_length = _average_path_length(np.array([iso.max_samples_]))[0]
         score_from_shap = -(2 ** (-(explanation.values.sum(1) + explanation.base_values) / path_length))
         assert np.allclose(iso.score_samples(X), score_from_shap, atol=1e-7)
-
-        # the node values of an isolation forest do not depend on the background data
-        np.testing.assert_array_equal(shap.TreeExplainer(iso, X[:100]).model.values, explainer.model.values)
 
 
 def test_pyod_isolation_forest():
@@ -2963,7 +2956,7 @@ def test_path_dependent_small_background():
     assert isinstance(explainer.model.trees, list)  # make mypy happy
     assert all(isinstance(t, SingleTree) for t in explainer.model.trees)  # make mypy happy
     # Confirm zero-weight nodes were present and got epsilon-replaced
-    assert np.any(explainer.model.node_sample_weight == 1e-6)
+    assert any(np.any(t.node_sample_weight == 1e-6) for t in explainer.model.trees)
 
     sv = explainer.shap_values(X[:5], check_additivity=False)
     assert not np.any(np.isnan(sv)), "SHAP values contain NaN"

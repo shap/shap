@@ -372,8 +372,9 @@ class TreeExplainer(Explainer):
                     ' shap.TreeExplainer(model, feature_perturbation="tree_path_dependent") with no background data.'
                 )
             self.data_missing = np.isnan(self.data, dtype=bool)
-            if self.model.trees is not None and not isinstance(model, TreeEnsemble):
-                self.model.recompute_node_weights(self.data, self.data_missing)
+            if feature_perturbation == "tree_path_dependent" and not isinstance(model, TreeEnsemble):
+                # build the ensemble again, so that the node weights are computed from the preprocessed background
+                self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
 
         # compute the expected value if we have a parsed tree for the cext
         if self.model.model_output == "log_loss":
@@ -1841,44 +1842,6 @@ class TreeEnsemble:
         if X.dtype != self.input_dtype:
             X = X.astype(self.input_dtype)
         return X
-
-    def recompute_node_weights(self, data: npt.NDArray[Any], data_missing: npt.NDArray[np.bool_]) -> None:
-        """Set the weight of every node to the number of rows of a background dataset that reach it.
-
-        The values of the internal nodes are updated to match the new weights.
-
-        Parameters
-        ----------
-        data : numpy.ndarray
-            The background data, as returned by :meth:`preprocess_data`.
-        data_missing : numpy.ndarray
-            A boolean array of the same shape that marks the missing values of ``data``.
-
-        """
-        assert self.trees is not None, "The trees of this model were not parsed."
-        self.node_sample_weight.fill(0.0)
-        _cext.dense_tree_update_weights(
-            self.children_left,
-            self.children_right,
-            self.children_default,
-            self.features,
-            self.thresholds,
-            self.threshold_types,
-            self.values,
-            len(self.trees),
-            self.node_sample_weight,
-            data,
-            data_missing,
-        )
-        # A node that no row reaches gets a small weight instead of zero, see the comment in SingleTree.
-        real_nodes = np.arange(self.node_sample_weight.shape[1]) < self.num_nodes[:, np.newaxis]
-        self.node_sample_weight[real_nodes & (self.node_sample_weight == 0.0)] = 1e-6
-        for i, tree in enumerate(self.trees):
-            if not isinstance(tree, IsoTree):  # the values of an IsoTree do not depend on the node weights
-                _cext.compute_expectations(
-                    self.children_left[i], self.children_right[i], self.node_sample_weight[i], self.values[i]
-                )
-        self.fully_defined_weighting = True
 
     def predict(
         self,
