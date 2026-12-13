@@ -3,6 +3,7 @@
 import pickle
 
 import numpy as np
+import pytest
 
 import shap
 
@@ -134,3 +135,17 @@ def test_serialization_custom_model_save():
         atol=0.05,
         max_evals=100000,
     )
+
+
+@pytest.mark.parametrize("max_evals", [0, -1, -5, "bogus", 2.5])
+def test_permutation_invalid_max_evals(max_evals):
+    # Negative max_evals previously slipped past the too-low check (which only
+    # tested == 0) and crashed with a bare TypeError on None row_values.
+    rng = np.random.RandomState(0)
+    background = rng.rand(10, 3)
+    x = rng.rand(1, 3)
+    explainer = shap.PermutationExplainer(
+        lambda v: v[:, 0] * 2 + v[:, 1] - v[:, 2], shap.maskers.Independent(background)
+    )
+    with pytest.raises(ValueError, match="max_evals"):
+        explainer(x, max_evals=max_evals)
