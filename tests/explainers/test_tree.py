@@ -556,6 +556,10 @@ def test_catboost():
     # check that SHAP values sum to model output
     assert np.allclose(explanation.values.sum(1) + explanation.base_values, predicted, atol=1e-4)
 
+    # background data gives every node a weight, so the path dependent algorithm can also run with it
+    explainer = shap.TreeExplainer(model, X[:100], feature_perturbation="tree_path_dependent")
+    assert explainer.shap_values(X).shape == X.shape
+
 
 def test_catboost_categorical():
     catboost = pytest.importorskip("catboost")
@@ -637,6 +641,9 @@ def test_isolation_forest():
         path_length = _average_path_length(np.array([iso.max_samples_]))[0]
         score_from_shap = -(2 ** (-(explanation.values.sum(1) + explanation.base_values) / path_length))
         assert np.allclose(iso.score_samples(X), score_from_shap, atol=1e-7)
+
+        # the node values of an isolation forest do not depend on the background data
+        np.testing.assert_array_equal(shap.TreeExplainer(iso, X[:100]).model.values, explainer.model.values)
 
 
 def test_pyod_isolation_forest():
@@ -2956,7 +2963,7 @@ def test_path_dependent_small_background():
     assert isinstance(explainer.model.trees, list)  # make mypy happy
     assert all(isinstance(t, SingleTree) for t in explainer.model.trees)  # make mypy happy
     # Confirm zero-weight nodes were present and got epsilon-replaced
-    assert any(np.any(t.node_sample_weight == 1e-6) for t in explainer.model.trees)
+    assert np.any(explainer.model.node_sample_weight == 1e-6)
 
     sv = explainer.shap_values(X[:5], check_additivity=False)
     assert not np.any(np.isnan(sv)), "SHAP values contain NaN"
@@ -3000,6 +3007,16 @@ def test_nullable_pandas_dtype():
     explainer = shap.TreeExplainer(model)
     sv = explainer.shap_values(X_test)
     assert not np.any(np.isnan(sv[~np.isnan(X_test.to_numpy(dtype=float, na_value=np.nan)).any(axis=1)]))
+
+
+@pytest.mark.parametrize("feature_perturbation", ["interventional", "tree_path_dependent"])
+def test_tree_explainer_with_sparse_background(feature_perturbation):
+    """A sparse background gives the same SHAP values as the same background in a dense array."""
+    X, y = sklearn.datasets.make_regression(n_samples=100, n_features=3, random_state=0)
+    model = DecisionTreeRegressor(max_depth=3, random_state=0).fit(X, y)
+    dense = shap.TreeExplainer(model, X[:20], feature_perturbation=feature_perturbation)
+    sparse = shap.TreeExplainer(model, scipy.sparse.csr_matrix(X[:20]), feature_perturbation=feature_perturbation)
+    np.testing.assert_allclose(sparse.shap_values(X[20:]), dense.shap_values(X[20:]))
 
 
 @pytest.mark.parametrize("n_outputs", [1, 3])
@@ -3294,20 +3311,15 @@ def test_tree_explainer_with_sparse_input_xgboost():
         (coo.data.repeat(2) / 2, (coo.row.repeat(2), coo.col.repeat(2))), shape=X.shape
     )
 
-    # With background data, shap runs its own algorithm on the sparse input
-    explainer = shap.TreeExplainer(model, X[:50])
-    for x in [x_sparse, x_stored_zeros, x_duplicates]:
-        explanation = explainer(x)
-        np.testing.assert_allclose(
-            explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
-        )
-
-    # One row whose feature 0 is stored twice, as 1.0 and 1.0. XGBoost reads it as 2.0.
-    x_row_with_duplicate_cells = scipy.sparse.coo_matrix(([1.0, 1.0], ([0, 0], [0, 0])), shape=(1, 4))
-    explanation = explainer(x_row_with_duplicate_cells)
-    np.testing.assert_allclose(
-        explanation.values.sum(axis=1) + explanation.base_values, model.predict(x_row_with_duplicate_cells), atol=1e-4
-    )
+    # With background data, dense or sparse, shap runs its own algorithm on the sparse input
+    for background in [X[:50], x_sparse[:50]]:
+        explainer = shap.TreeExplainer(model, background)
+        np.testing.assert_allclose(explainer.expected_value, model.predict(background).mean(), atol=1e-4)
+        for x in [x_sparse, x_stored_zeros, x_duplicates]:
+            explanation = explainer(x)
+            np.testing.assert_allclose(
+                explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
+            )
 
 
 def test_treelite_regressor():
