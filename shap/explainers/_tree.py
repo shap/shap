@@ -331,6 +331,11 @@ class TreeExplainer(Explainer):
             self.model = model
         else:
             self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
+        # Route the background in the model's input dtype, as X is in _validate_inputs. sklearn
+        # compares float32(x) <= threshold, so a float64 background can take a different branch
+        # than the model does when a value lies within float32 rounding of a threshold.
+        if self.data is not None and self.data.dtype.kind in "biuf" and self.data.dtype != self.model.input_dtype:
+            self.data = self.data.astype(self.model.input_dtype)
         self.model_output = model_output
         if self.data is not None and self.model.trees is not None:
             _categorical_or_custom_missing_value_unsupported(self.model, masker)
