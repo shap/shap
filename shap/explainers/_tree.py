@@ -1049,6 +1049,7 @@ class TreeEnsemble:
     tree_output: str | None
     internal_dtype: type[np.floating[Any]]
     input_dtype: type[np.floating[Any]]
+    implicit_sparse_entry: str
     data: npt.NDArray[Any] | None
     data_missing: npt.NDArray[np.bool_] | None
     fully_defined_weighting: bool
@@ -1086,6 +1087,8 @@ class TreeEnsemble:
         self.input_dtype = (
             np.float64
         )  # for sklearn we need to use np.float32 to always get exact matches to their predictions
+        # how the model reads an entry that a sparse matrix does not store: as "zero" or as "missing"
+        self.implicit_sparse_entry = "zero"
         self.data = data
         self.data_missing = data_missing
         self.fully_defined_weighting = (
@@ -1733,6 +1736,7 @@ class TreeEnsemble:
         tree_output_name_map: dict[str, str],
     ) -> None:
         self.model_type = "xgboost"
+        self.implicit_sparse_entry = "missing"
         loader = XGBTreeModelLoader(self.original_model)
 
         self.trees = loader.get_trees(data=data, data_missing=data_missing)
@@ -1825,7 +1829,7 @@ class TreeEnsemble:
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
 
         if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
-            if self.model_type == "xgboost":
+            if self.implicit_sparse_entry == "missing":
                 # XGBoost reads an entry that a sparse matrix does not store as missing, not as 0.
                 # It converts COO input to CSR, which sums the entries stored more than once.
                 stored = scipy.sparse.coo_array(X.tocsr() if X.format == "coo" else X)  # type: ignore[union-attr]
