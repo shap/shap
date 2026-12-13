@@ -108,6 +108,31 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
+def _hist_gradient_boosting_splits(model: Any, predictor: Any) -> tuple[npt.NDArray[Any], ...]:
+    """Return the features, thresholds and threshold types of a HistGradientBoosting tree.
+
+    A categorical split sends the categories in its set left, as LightGBM does, so it is encoded as the
+    LightGBM loader does. Since scikit-learn 1.4, a model with categorical features moves their columns to
+    the front and replaces their values by codes 0, 1, 2, ..., so the splits are mapped back to the input.
+    """
+    nodes = predictor.nodes
+    features = nodes["feature_idx"]
+    thresholds = nodes["num_threshold"].astype(np.float64)
+    categories = None
+    if getattr(model, "_preprocessor", None) is not None:
+        categories = model._preprocessor.named_transformers_["encoder"].categories_
+        is_categorical = model.is_categorical_
+        features = np.concatenate([np.flatnonzero(is_categorical), np.flatnonzero(~is_categorical)])[features]
+    for node in np.flatnonzero(nodes["is_categorical"]):
+        bitset = predictor.raw_left_cat_bitsets[nodes["bitset_idx"][node]]
+        cats = np.flatnonzero((bitset[:, None] >> np.arange(32, dtype=np.uint32)) & 1)
+        if categories is not None:
+            cats = categories[nodes["feature_idx"][node]][cats]
+        in_range = set(cats) <= set(range(MAX_CATEGORY_CODE + 1))
+        thresholds[node] = sum(2.0 ** (cat - 1) for cat in cats) if in_range else np.inf
+    return np.where(nodes["is_leaf"], -2, features), thresholds, nodes["is_categorical"].astype(np.int32)
+
+
 def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
@@ -1364,13 +1389,15 @@ class TreeEnsemble:
             self.trees = []
             for p in model._predictors:
                 nodes = p[0].nodes
+                features, thresholds, threshold_types = _hist_gradient_boosting_splits(model, p[0])
                 # each node has values: ('value', 'count', 'feature_idx', 'threshold', 'missing_go_to_left', 'left', 'right', 'gain', 'depth', 'is_leaf', 'bin_threshold')
                 tree = {
                     "children_left": np.array([-1 if n[9] else n[5] for n in nodes]),
                     "children_right": np.array([-1 if n[9] else n[6] for n in nodes]),
                     "children_default": np.array([-1 if n[9] else (n[5] if n[4] else n[6]) for n in nodes]),
-                    "features": np.array([-2 if n[9] else n[2] for n in nodes]),
-                    "thresholds": np.array([n[3] for n in nodes], dtype=np.float64),
+                    "features": features,
+                    "thresholds": thresholds,
+                    "threshold_types": threshold_types,
                     "values": np.array([[n[0]] for n in nodes], dtype=np.float64),
                     "node_sample_weight": np.array([n[1] for n in nodes], dtype=np.float64),
                 }
@@ -1406,13 +1433,15 @@ class TreeEnsemble:
             for p in model._predictors:
                 for i in range(self.num_stacked_models):
                     nodes = p[i].nodes
+                    features, thresholds, threshold_types = _hist_gradient_boosting_splits(model, p[i])
                     # each node has values: ('value', 'count', 'feature_idx', 'threshold', 'missing_go_to_left', 'left', 'right', 'gain', 'depth', 'is_leaf', 'bin_threshold')
                     tree = {
                         "children_left": np.array([-1 if n[9] else n[5] for n in nodes]),
                         "children_right": np.array([-1 if n[9] else n[6] for n in nodes]),
                         "children_default": np.array([-1 if n[9] else (n[5] if n[4] else n[6]) for n in nodes]),
-                        "features": np.array([-2 if n[9] else n[2] for n in nodes]),
-                        "thresholds": np.array([n[3] for n in nodes], dtype=np.float64),
+                        "features": features,
+                        "thresholds": thresholds,
+                        "threshold_types": threshold_types,
                         "values": np.array([[n[0]] for n in nodes], dtype=np.float64),
                         "node_sample_weight": np.array([n[1] for n in nodes], dtype=np.float64),
                     }
