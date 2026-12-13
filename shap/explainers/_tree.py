@@ -108,7 +108,7 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
-def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
+def _categorical_input_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
     if np.any(model.thresholds[categorical] >= 2**MAX_CATEGORY_CODE):
@@ -130,15 +130,27 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
             " supported by shap's own algorithms. You can pass the category codes instead, or use"
             ' TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
         )
-    # A model built with missing=0 makes XGBoost read a 0 as "no value". It then follows the split's
-    # missing branch, while shap's own algorithms would read the 0 as an ordinary value, or as category 0.
+
+
+def _custom_missing_value(model: TreeEnsemble) -> float | None:
+    """Return the value an XGBoost model was built to read as missing (besides NaN), if any."""
     missing = getattr(model, "_xgb_dmatrix_props", {}).get("missing")
-    if missing is not None and not np.isnan(missing):
-        raise NotImplementedError(
-            f"This XGBoost model was built with missing={missing}, so XGBoost reads {missing} as 'no value', while"
-            " shap's own algorithms would read it as an ordinary value. This is not yet supported. You can still"
-            ' use TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
-        )
+    if missing is None or np.isnan(missing):
+        return None
+    return float(missing)
+
+
+def _mark_custom_missing(
+    X: npt.NDArray[Any], X_missing: npt.NDArray[np.bool_], missing: float | None
+) -> npt.NDArray[np.bool_]:
+    """Also mark the entries equal to the model's custom missing value as missing.
+
+    A model built with e.g. missing=0 makes XGBoost read a 0 as "no value" and follow the split's missing
+    branch. XGBoost compares the values as float32, so we do too.
+    """
+    if missing is None:
+        return X_missing
+    return X_missing | (np.asarray(X, dtype=np.float32) == np.float32(missing))
 
 
 class TreeExplainer(Explainer):
@@ -331,9 +343,11 @@ class TreeExplainer(Explainer):
             self.model = model
         else:
             self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
+        if self.data is not None and self.data_missing is not None:
+            self.data_missing = _mark_custom_missing(self.data, self.data_missing, _custom_missing_value(self.model))
         self.model_output = model_output
         if self.data is not None and self.model.trees is not None:
-            _categorical_or_custom_missing_value_unsupported(self.model, masker)
+            _categorical_input_unsupported(self.model, masker)
         # self.model_output = self.model.model_output # this allows the TreeEnsemble to translate model outputs types by how it loads the model
 
         # check for unsupported combinations of feature_perturbation and model_outputs
@@ -528,7 +542,7 @@ class TreeExplainer(Explainer):
             X = X.reshape(1, X.shape[0])
         if X.dtype != self.model.input_dtype:
             X = X.astype(self.model.input_dtype)
-        X_missing = np.isnan(X, dtype=bool)
+        X_missing = _mark_custom_missing(X, np.isnan(X, dtype=bool), _custom_missing_value(self.model))
         if y is not None:
             y = np.asarray(y)
         assert isinstance(X, np.ndarray), "Unknown instance type: " + str(type(X))
@@ -751,7 +765,7 @@ class TreeExplainer(Explainer):
             if phi is not None:
                 return phi
 
-        _categorical_or_custom_missing_value_unsupported(self.model, X)
+        _categorical_input_unsupported(self.model, X)
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
@@ -892,7 +906,7 @@ class TreeExplainer(Explainer):
             import xgboost
 
             if not isinstance(X, xgboost.core.DMatrix):
-                X = xgboost.DMatrix(X)
+                X = xgboost.DMatrix(X, **getattr(self.model, "_xgb_dmatrix_props", {}))
 
             n_iterations = _xgboost_n_iterations(tree_limit, self.model.num_stacked_models)
             phi = self.model.original_model.predict(
@@ -934,7 +948,7 @@ class TreeExplainer(Explainer):
                 self.expected_value = getattr(self, "expected_value", phi[0, -1, -1])
                 return phi[:, :-1, :-1]
 
-        _categorical_or_custom_missing_value_unsupported(self.model, X)
+        _categorical_input_unsupported(self.model, X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
         # run the core algorithm using the C extension
         assert_import("cext")
@@ -1469,6 +1483,9 @@ class TreeEnsemble:
         elif safe_isinstance(model, "xgboost.sklearn.XGBClassifier"):
             self.input_dtype = np.float32
             self.original_model = model.get_booster()
+            # Some properties of the sklearn API are passed to a DMatrix object in
+            # xgboost We need to make sure we do the same here - GH #3313
+            self._xgb_dmatrix_props = get_xgboost_dmatrix_properties(model)
             self._set_xgboost_model_attributes(
                 data,
                 data_missing,
@@ -1482,20 +1499,17 @@ class TreeEnsemble:
                     self.model_output = "probability_doubled"
                 else:
                     self.model_output = "probability"
+        elif safe_isinstance(model, ["xgboost.sklearn.XGBRegressor", "xgboost.sklearn.XGBRanker"]):
+            self.original_model = model.get_booster()
             # Some properties of the sklearn API are passed to a DMatrix object in
             # xgboost We need to make sure we do the same here - GH #3313
             self._xgb_dmatrix_props = get_xgboost_dmatrix_properties(model)
-        elif safe_isinstance(model, ["xgboost.sklearn.XGBRegressor", "xgboost.sklearn.XGBRanker"]):
-            self.original_model = model.get_booster()
             self._set_xgboost_model_attributes(
                 data,
                 data_missing,
                 objective_name_map,
                 tree_output_name_map,
             )
-            # Some properties of the sklearn API are passed to a DMatrix object in
-            # xgboost We need to make sure we do the same here - GH #3313
-            self._xgb_dmatrix_props = get_xgboost_dmatrix_properties(model)
         elif safe_isinstance(model, "lightgbm.basic.Booster"):
             assert_import("lightgbm")
             self.model_type = "lightgbm"
@@ -1736,6 +1750,9 @@ class TreeEnsemble:
         self.model_type = "xgboost"
         loader = XGBTreeModelLoader(self.original_model)
 
+        if data is not None and data_missing is not None:
+            data_missing = _mark_custom_missing(data, data_missing, _custom_missing_value(self))
+            self.data_missing = data_missing
         self.trees = loader.get_trees(data=data, data_missing=data_missing)
         self.base_offset = loader.base_score
         self.objective = objective_name_map.get(loader.name_obj, None)
@@ -1842,7 +1859,7 @@ class TreeEnsemble:
             X = X.reshape(1, X.shape[0])
         if X.dtype.type != self.input_dtype:
             X = X.astype(self.input_dtype)
-        X_missing = np.isnan(X, dtype=bool)
+        X_missing = _mark_custom_missing(X, np.isnan(X, dtype=bool), _custom_missing_value(self))
         if y is not None:
             y = np.asarray(y)
         assert isinstance(X, np.ndarray), "Unknown instance type: " + str(type(X))

@@ -3527,14 +3527,36 @@ def test_pandas_categorical_column_with_non_code_categories_raises():
             explainer_class(model, X)
 
 
-def test_xgboost_custom_missing_value_raises():
+@pytest.mark.parametrize("missing", [0.0, -999.0, 0.1])
+def test_xgboost_custom_missing_value(missing):
+    """XGBoost reads values equal to the model's missing value as missing, like NaN, so shap must too."""
     xgboost = pytest.importorskip("xgboost")
-    X = np.repeat([0.0, 1.0, 2.0], 20)[:, None]
-    y = np.repeat([1.0, 2.0, 3.0], 20)
-    model = xgboost.XGBRegressor(n_estimators=2, missing=0.0).fit(X, y)
+    rng = np.random.default_rng(0)
+    X = rng.integers(0, 4, size=(300, 3)).astype(float)
+    y = 2 * X[:, 0] + X[:, 1] - X[:, 2]
+    X[X == 1] = missing
+    X[rng.random(X.shape) < 0.05] = np.nan
+    model = xgboost.XGBRegressor(n_estimators=5, max_depth=3, missing=missing).fit(X, y)
+    background, X_explain = X[:50], X[50:70]
 
-    with pytest.raises(NotImplementedError, match="built with missing=0.0"):
-        shap.TreeExplainer(model, X)
+    def margin(data):
+        return model.get_booster().predict(xgboost.DMatrix(data, missing=missing), output_margin=True)
+
+    explainer = shap.TreeExplainer(model, background)
+    shap_values = explainer.shap_values(X_explain)
+    assert explainer.expected_value == pytest.approx(margin(background).mean(), abs=1e-5)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, margin(X_explain), atol=1e-5)
+
+    exact = shap.ExactExplainer(margin, shap.maskers.Independent(background))(X_explain[:3])
+    np.testing.assert_allclose(shap_values[:3], exact.values, atol=1e-5)
+
+    path_dependent = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent")
+    shap_values = path_dependent.shap_values(X_explain)
+    np.testing.assert_allclose(shap_values.sum(1) + path_dependent.expected_value, margin(X_explain), atol=1e-5)
+
+    explainer = shap.TreeExplainer(model)
+    interaction_values = explainer.shap_interaction_values(X_explain)
+    np.testing.assert_allclose(interaction_values.sum((1, 2)) + explainer.expected_value, margin(X_explain), atol=1e-5)
 
 
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
