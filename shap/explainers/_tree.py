@@ -108,29 +108,29 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
-def _hist_gradient_boosting_splits(model: Any, predictor: Any) -> tuple[npt.NDArray[Any], ...]:
-    """Return the features, thresholds and threshold types of a HistGradientBoosting tree.
+def _hist_gradient_boosting_splits(model: Any, predictor: Any) -> tuple[npt.NDArray[Any], npt.NDArray[np.float64]]:
+    """Return the features and thresholds of a HistGradientBoosting tree in terms of the model's input.
 
-    A categorical split sends the categories in its set left, as LightGBM does, so it is encoded as the
-    LightGBM loader does. Since scikit-learn 1.4, a model with categorical features moves their columns to
-    the front and replaces their values by codes 0, 1, 2, ..., so the splits are mapped back to the input.
+    Its categorical splits send the categories in their set left, as LightGBM's do, so they are encoded as the
+    LightGBM loader does. Since scikit-learn 1.4, a model with categorical features moves their columns to the
+    front and replaces their values by codes 0, 1, 2, ....
     """
     nodes = predictor.nodes
-    features = nodes["feature_idx"]
+    features = nodes["feature_idx"].astype(np.int32)  # uint32 before scikit-learn 1.3
     thresholds = nodes["num_threshold"].astype(np.float64)
-    categories = None
-    if getattr(model, "_preprocessor", None) is not None:
-        categories = model._preprocessor.named_transformers_["encoder"].categories_
+    preprocessor = getattr(model, "_preprocessor", None)  # missing in models from scikit-learn < 1.4
+    if preprocessor is not None:
         is_categorical = model.is_categorical_
         features = np.concatenate([np.flatnonzero(is_categorical), np.flatnonzero(~is_categorical)])[features]
     for node in np.flatnonzero(nodes["is_categorical"]):
         bitset = predictor.raw_left_cat_bitsets[nodes["bitset_idx"][node]]
         cats = np.flatnonzero((bitset[:, None] >> np.arange(32, dtype=np.uint32)) & 1)
-        if categories is not None:
-            cats = categories[nodes["feature_idx"][node]][cats]
+        if preprocessor is not None:  # the codes stand for these values of the input
+            cats = preprocessor.named_transformers_["encoder"].categories_[nodes["feature_idx"][node]][cats]
+        cats = cats.tolist()  # unsigned NumPy integers wrap at 0 - 1
         in_range = set(cats) <= set(range(MAX_CATEGORY_CODE + 1))
         thresholds[node] = sum(2.0 ** (cat - 1) for cat in cats) if in_range else np.inf
-    return np.where(nodes["is_leaf"], -2, features), thresholds, nodes["is_categorical"].astype(np.int32)
+    return np.where(nodes["is_leaf"], -2, features), thresholds
 
 
 def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
@@ -1389,7 +1389,7 @@ class TreeEnsemble:
             self.trees = []
             for p in model._predictors:
                 nodes = p[0].nodes
-                features, thresholds, threshold_types = _hist_gradient_boosting_splits(model, p[0])
+                features, thresholds = _hist_gradient_boosting_splits(model, p[0])
                 # each node has values: ('value', 'count', 'feature_idx', 'threshold', 'missing_go_to_left', 'left', 'right', 'gain', 'depth', 'is_leaf', 'bin_threshold')
                 tree = {
                     "children_left": np.array([-1 if n[9] else n[5] for n in nodes]),
@@ -1397,7 +1397,7 @@ class TreeEnsemble:
                     "children_default": np.array([-1 if n[9] else (n[5] if n[4] else n[6]) for n in nodes]),
                     "features": features,
                     "thresholds": thresholds,
-                    "threshold_types": threshold_types,
+                    "threshold_types": nodes["is_categorical"],
                     "values": np.array([[n[0]] for n in nodes], dtype=np.float64),
                     "node_sample_weight": np.array([n[1] for n in nodes], dtype=np.float64),
                 }
@@ -1433,7 +1433,7 @@ class TreeEnsemble:
             for p in model._predictors:
                 for i in range(self.num_stacked_models):
                     nodes = p[i].nodes
-                    features, thresholds, threshold_types = _hist_gradient_boosting_splits(model, p[i])
+                    features, thresholds = _hist_gradient_boosting_splits(model, p[i])
                     # each node has values: ('value', 'count', 'feature_idx', 'threshold', 'missing_go_to_left', 'left', 'right', 'gain', 'depth', 'is_leaf', 'bin_threshold')
                     tree = {
                         "children_left": np.array([-1 if n[9] else n[5] for n in nodes]),
@@ -1441,7 +1441,7 @@ class TreeEnsemble:
                         "children_default": np.array([-1 if n[9] else (n[5] if n[4] else n[6]) for n in nodes]),
                         "features": features,
                         "thresholds": thresholds,
-                        "threshold_types": threshold_types,
+                        "threshold_types": nodes["is_categorical"],
                         "values": np.array([[n[0]] for n in nodes], dtype=np.float64),
                         "node_sample_weight": np.array([n[1] for n in nodes], dtype=np.float64),
                     }
