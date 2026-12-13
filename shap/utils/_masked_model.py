@@ -454,9 +454,19 @@ def link_reweighting(p, link):
     # centered at the expected value
     expected_value = np.mean(p, axis=0)
     epsilon = 0.0001
-    link_gradient = (link(expected_value + epsilon) - link(expected_value)) / epsilon
-    linearized_link = link_gradient * (p - expected_value) + link(expected_value)
+    link_expected_value = link(expected_value)
+    link_gradient = (link(expected_value + epsilon) - link_expected_value) / epsilon
+    numerator = link_gradient * (p - expected_value)
+    denominator = link(p) - link_expected_value
 
-    weights = (linearized_link - link(expected_value)) / (link(p) - link(expected_value))
+    # For a differentiable monotonic link, the ratio approaches 1 as p -> expected_value.
+    # Guarding denominator == 0 also handles constant arrays whose floating-point mean differs
+    # from p by 1 ULP (e.g. 0.1), where link(p) - link(expected_value) rounds to 0.
+    weights = np.divide(
+        numerator,
+        denominator,
+        out=np.ones_like(numerator, dtype=np.result_type(numerator, denominator, np.float64)),
+        where=denominator != 0,
+    )
     weights *= weights.shape[0] / np.sum(weights, axis=0)
     return weights
