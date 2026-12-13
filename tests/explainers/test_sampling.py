@@ -52,3 +52,24 @@ def test_front_page_model_agnostic():
     # use Kernel SHAP to explain test set predictions
     explainer = shap.SamplingExplainer(svm.predict_proba, X_train, nsamples=100)
     explainer.shap_values(X_test)
+
+
+@pytest.mark.parametrize("nsamples", [0, 1, 5, -10, "bogus"])
+def test_sampling_invalid_nsamples(nsamples):
+    # With 3 varying features, nsamples < 6 leaves some features with zero
+    # samples and silently returned all-NaN SHAP values.
+    rng = np.random.RandomState(0)
+    background = rng.rand(10, 3)
+    x = rng.rand(1, 3)
+    explainer = shap.SamplingExplainer(lambda v: v[:, 0] * 2 + v[:, 1] - v[:, 2], background)
+    with pytest.raises(ValueError, match="nsamples must be"):
+        explainer(x, nsamples=nsamples)
+
+
+def test_sampling_minimum_nsamples():
+    rng = np.random.RandomState(0)
+    background = rng.rand(10, 3)
+    x = rng.rand(1, 3)
+    explainer = shap.SamplingExplainer(lambda v: v[:, 0] * 2 + v[:, 1] - v[:, 2], background)
+    values = explainer(x, nsamples=6).values
+    assert np.all(np.isfinite(values))
