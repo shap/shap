@@ -120,6 +120,7 @@ def _hist_gradient_boosting_splits(model: Any, predictor: Any) -> tuple[npt.NDAr
     thresholds = nodes["num_threshold"].astype(np.float64)
     preprocessor = getattr(model, "_preprocessor", None)  # missing in models from scikit-learn < 1.4
     if preprocessor is not None:
+        # The trees see the categorical columns first, then the others, each group in input order
         is_categorical = model.is_categorical_
         features = np.concatenate([np.flatnonzero(is_categorical), np.flatnonzero(~is_categorical)])[features]
     for node in np.flatnonzero(nodes["is_categorical"]):
