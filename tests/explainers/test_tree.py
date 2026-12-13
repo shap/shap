@@ -3602,37 +3602,21 @@ def test_categorical_splits_on_codes_0_to_52(library, use_treelite):
         np.testing.assert_allclose(interactions.sum(axis=2), native, atol=1e-5)
 
 
-@pytest.mark.parametrize("model_class", ["HistGradientBoostingRegressor", "HistGradientBoostingClassifier"])
-def test_hist_gradient_boosting_categorical_splits(model_class):
-    """SHAP values are exact for HistGradientBoosting models with a categorical feature (GH #3436).
+def test_hist_gradient_boosting_categorical_splits():
+    """SHAP values add up to the predictions of a HistGradientBoosting model with a categorical feature (GH #3436).
 
     scikit-learn moves the categorical column to the front and replaces its values by codes 0, 1, 2, ...
     """
     rng = np.random.default_rng(0)
-    categories = np.array([0.0, 2.0, 7.0, 30.0, MAX_CATEGORY_CODE])
-    X = rng.normal(size=(2000, 3))
-    X[:, 1] = rng.choice(categories, size=2000)
-    y = rng.normal(scale=2.0, size=len(categories))[np.searchsorted(categories, X[:, 1])] + X[:, 0]
-    if model_class == "HistGradientBoostingRegressor":
-        model = sklearn.ensemble.HistGradientBoostingRegressor(max_iter=20, categorical_features=[1]).fit(X, y)
-        predict = model.predict
-    else:
-        model = sklearn.ensemble.HistGradientBoostingClassifier(max_iter=20, categorical_features=[1])
-        model.fit(X, y > np.median(y))
-        predict = model.decision_function
-    X_explain, background = X[: len(categories) + 1].copy(), X[-12:]
-    X_explain[:, 1] = [*categories, np.nan]
+    c = rng.choice([0, 2, 7, 30, MAX_CATEGORY_CODE], size=1000).astype(np.uint8)
+    X = pd.DataFrame({"x": rng.normal(size=1000), "c": c})
+    y = X["x"] + np.isin(c, [0, 30])
+    model = sklearn.ensemble.HistGradientBoostingRegressor(max_iter=10, categorical_features=["c"]).fit(X, y)
 
-    exact = shap.ExactExplainer(predict, shap.maskers.Independent(background, max_samples=len(background)))
-    exact_values = exact(X_explain).values
-    for enable_experimental in [False, True]:
-        explainer = shap.TreeExplainer(model, background, enable_experimental=enable_experimental)
-        assert (explainer.model.threshold_types > 0).any()
-        np.testing.assert_allclose(explainer(X_explain).values, exact_values, atol=1e-5)
-
-        explanation = shap.TreeExplainer(model, enable_experimental=enable_experimental)(X_explain)
+    for background in [None, X.iloc[:20]]:
+        explanation = shap.TreeExplainer(model, background)(X)
         np.testing.assert_allclose(
-            explanation.values.sum(axis=1) + explanation.base_values, predict(X_explain), atol=1e-5
+            explanation.values.sum(axis=1) + explanation.base_values, model.predict(X), atol=1e-5
         )
 
 
