@@ -21,8 +21,12 @@ class TopKLM(Model):
         tokenizer: object
             A tokenizer object(PreTrainedTokenizer/PreTrainedTokenizerFast).
 
-        generation_function_for_topk_token_ids: function
+        k: int
+            Number of top-k tokens to generate log odds for (default=10).
+
+        generate_topk_token_ids: callable, optional
             A function which is used to generate top-k token ids. Log odds will be generated for these custom token ids.
+            If None, the top-k token ids predicted by the model are used.
 
         batch_size: int
             Batch size for model inferencing and computing logodds (default=128).
