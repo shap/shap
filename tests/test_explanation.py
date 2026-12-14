@@ -268,3 +268,38 @@ def test_explanation_slices_pandas_data():
     pd.testing.assert_series_equal(exp[:, 0].data, df["a"])
     pd.testing.assert_series_equal(exp[:, "b"].data, df["b"])
     assert exp[2, 1].data == 3
+
+
+def test_explanation_rtruediv():
+    """Checks that __rtruediv__ correctly computes other / self, not self / other."""
+    exp = shap.Explanation(values=np.array([1.0, 2.0, 4.0]))
+
+    # Test 1: float / explanation gives correct inverted values
+    result = 4.0 / exp
+    assert isinstance(result, shap.Explanation)
+    assert np.allclose(result.values, [4.0, 2.0, 1.0])
+
+    # Test 2: int / explanation (covers non-float scalars)
+    result_int = 8 / exp
+    assert isinstance(result_int, shap.Explanation)
+    assert np.allclose(result_int.values, [8.0, 4.0, 2.0])
+
+    # Test 3: operand-order regression guard — must NOT equal explanation / scalar
+    forward = (exp / 4.0).values
+    assert not np.allclose(result.values, forward), (
+        "__rtruediv__ returned same result as __truediv__ - operand order is wrong"
+    )
+
+
+def test_explanation_rtruediv_zero_base_values():
+    """1 / exp must not raise when base_values is 0.0 (the example from GH #4785)."""
+    exp = shap.Explanation(
+        values=np.array([1.0, 2.0, 4.0]),
+        base_values=0.0,
+        data=np.array([0.1, 0.2, 0.3]),
+        feature_names=["f0", "f1", "f2"],
+    )
+    with pytest.warns(RuntimeWarning, match="divide by zero"):
+        result = 1.0 / exp
+    assert np.allclose(result.values, [1.0, 0.5, 0.25])
+    assert np.isinf(result.base_values)
