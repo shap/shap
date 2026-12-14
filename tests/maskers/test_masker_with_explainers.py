@@ -5,6 +5,8 @@ shap.Explainer, shap.KernelExplainer, etc., which internally use maskers.
 """
 
 import numpy as np
+import pytest
+import scipy.sparse
 
 import shap
 
@@ -205,3 +207,31 @@ def test_independent_masker_with_varying_masks():
     # Alternating
     result = masker(np.array([True, False, True, False]), np.array([5, 6, 7, 8]))
     assert result[0].shape == (3, 4)
+
+
+@pytest.mark.parametrize(
+    ("explainer", "sparse"),
+    [
+        (shap.ExactExplainer, False),
+        (shap.PermutationExplainer, False),
+        (shap.KernelExplainer, False),
+        (shap.KernelExplainer, True),
+    ],
+)
+def test_explainers_with_values_within_isclose_tolerance(explainer, sparse):
+    """Values within np.isclose's default tolerances of the background are still explained."""
+    # A Unix timestamp three hours after the first background row, and a value on a 1e-9 scale
+    background = np.array([[1.7e9, 5e-9], [1.7e9 + 7200, 7e-9]])
+    x = np.array([[1.7e9 + 10800, 8e-9]])
+    weights = np.array([1 / 3600, 1e9])
+
+    def model(data):
+        return data @ weights
+
+    if sparse:
+        explanation = explainer(model, scipy.sparse.csr_matrix(background))(scipy.sparse.csr_matrix(x))
+    else:
+        explanation = explainer(model, background)(x)
+
+    # For a linear model the SHAP values are weights * (x - mean(background)), here 2 and 2
+    np.testing.assert_allclose(explanation.values, weights * (x - background.mean(0)))
