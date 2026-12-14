@@ -1666,6 +1666,7 @@ class TreeEnsemble:
             self.base_offset = model.init_params[param_idx]
         elif safe_isinstance(model, ["treelite.Model", "treelite.core.Model"]):
             assert_import("treelite")
+            self.model_type = "treelite"
             self.original_model = model
             loader = TreeliteModelLoader(model)
             self.trees = loader.get_trees(data=data, data_missing=data_missing)
@@ -1834,9 +1835,9 @@ class TreeEnsemble:
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
 
         if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
-            if self.model_type == "xgboost":
-                # XGBoost reads an entry that a sparse matrix does not store as missing, not as 0.
-                # It converts COO input to CSR, which sums the entries stored more than once.
+            if self.model_type in ("xgboost", "treelite"):
+                # XGBoost and Treelite read an entry that a sparse matrix does not store as missing, not as 0.
+                # XGBoost converts COO input to CSR, which sums the entries stored more than once.
                 stored = scipy.sparse.coo_array(X.tocsr() if X.format == "coo" else X)  # type: ignore[union-attr]
                 X = np.full(stored.shape, np.nan, dtype=self.input_dtype)
                 X[stored.coords] = stored.data

@@ -3313,6 +3313,7 @@ def test_tree_explainer_with_sparse_input():
 def test_tree_explainer_with_sparse_input_xgboost():
     """XGBoost reads an entry that a sparse matrix does not store as missing, and a stored 0 as 0."""
     xgboost = pytest.importorskip("xgboost")
+    treelite = pytest.importorskip("treelite")
     rng = np.random.default_rng(0)
     X = rng.normal(size=(200, 4)).round(1)
     X[rng.random(X.shape) < 0.4] = 0.0
@@ -3331,15 +3332,17 @@ def test_tree_explainer_with_sparse_input_xgboost():
         (coo.data.repeat(2) / 2, (coo.row.repeat(2), coo.col.repeat(2))), shape=X.shape
     )
 
-    # With background data, dense or sparse, shap runs its own algorithm on the sparse input
-    for background in [X[:50], x_sparse[:50]]:
-        explainer = shap.TreeExplainer(model, background)
-        np.testing.assert_allclose(explainer.expected_value, model.predict(background).mean(), atol=1e-4)
-        for x in [x_sparse, x_stored_zeros, x_duplicates]:
-            explanation = explainer(x)
-            np.testing.assert_allclose(
-                explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
-            )
+    # With background data, dense or sparse, shap runs its own algorithm on the sparse input.
+    # Treelite reads the sparse input as XGBoost does, so the converted model must give the same results.
+    for explained_model in [model, treelite.frontend.from_xgboost(model.get_booster())]:
+        for background in [X[:50], x_sparse[:50]]:
+            explainer = shap.TreeExplainer(explained_model, background)
+            np.testing.assert_allclose(explainer.expected_value, model.predict(background).mean(), atol=1e-4)
+            for x in [x_sparse, x_stored_zeros, x_duplicates]:
+                explanation = explainer(x)
+                np.testing.assert_allclose(
+                    explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
+                )
 
 
 def test_treelite_regressor():
