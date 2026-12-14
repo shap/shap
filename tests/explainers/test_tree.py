@@ -3662,6 +3662,16 @@ def test_pandas_categorical_columns(library):
             explanation.values.sum(axis=1) + explanation.base_values, predict(X_explain), atol=1e-4
         )
 
+    # A category that the model was not trained on: XGBoost raises, and LightGBM reads it as missing.
+    X_unseen = X_explain.copy()
+    X_unseen["color"] = X_unseen["color"].cat.add_categories("black")
+    X_unseen.loc[0, "color"] = "black"
+    if library == "xgboost":
+        with pytest.raises(ValueError, match="not trained on"):
+            tree_ensemble.predict(X_unseen)
+    else:
+        np.testing.assert_allclose(tree_ensemble.predict(X_unseen), predict(X_unseen), atol=1e-4)
+
     # Without background data, the library computes the values itself, and so does XGBoost for the
     # interaction values. They are passed the DataFrame, also when the model is a booster.
     for tree_model in [model, model.booster_ if library == "lightgbm" else model.get_booster()]:
