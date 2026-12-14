@@ -495,6 +495,28 @@ def test_lightgbm_nonsklearn_api_regressor():
     _common_lightgbm_nonsklearn_api(dataset=shap.datasets.adult(), params=params, validation=validation)
 
 
+@pytest.mark.parametrize("n_classes", [1, 2, 3])
+def test_lightgbm_sparse_input(n_classes):
+    """LightGBM returns sparse SHAP values for sparse input, and one matrix per class for multiclass models."""
+    lightgbm = pytest.importorskip("lightgbm")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4)).round(1)
+    X[rng.random(X.shape) < 0.4] = 0.0
+    y = X[:, 0] + np.where(X[:, 1] == 0, 3.0, -1.0)
+    x_sparse = scipy.sparse.csr_matrix(X)
+    if n_classes == 1:
+        model = lightgbm.LGBMRegressor(n_estimators=10, verbose=-1).fit(x_sparse, y)
+    else:
+        labels = np.digitize(y, np.quantile(y, np.linspace(0, 1, n_classes + 1)[1:-1]))
+        model = lightgbm.LGBMClassifier(n_estimators=10, verbose=-1).fit(x_sparse, labels)
+
+    explainer = shap.TreeExplainer(model)
+    explanation = explainer(x_sparse)
+    assert isinstance(explanation.values, np.ndarray)
+    np.testing.assert_allclose(explanation.values, explainer(X).values)
+    np.testing.assert_allclose(explainer(x_sparse, interactions=True).values, explainer(X, interactions=True).values)
+
+
 def test_gpboost():
     gpboost = pytest.importorskip("gpboost")
     # train gpboost model
@@ -2582,6 +2604,7 @@ def test_tree_explainer_with_lightgbm_regressor():
     assert np.abs(shap_values.sum(1) + explainer.expected_value - predictions).max() < 1e-4
 
 
+@pytest.mark.filterwarnings("error:LightGBM binary classifier")
 def test_tree_explainer_with_lightgbm_classifier():
     """Test TreeExplainer with LightGBM classifier."""
     lightgbm = pytest.importorskip("lightgbm")
@@ -3378,6 +3401,37 @@ def test_treelite_xgboost_float32_threshold_precision(fraction):
     np.testing.assert_allclose(actual.base_values + actual.values.sum(axis=1), predictions)
     np.testing.assert_allclose(actual.base_values, expected.base_values)
     np.testing.assert_allclose(actual.values, expected.values)
+
+
+@pytest.mark.parametrize("as_frame", [False, True])
+@pytest.mark.parametrize("model_class", [DecisionTreeRegressor, RandomForestClassifier])
+def test_interventional_background_uses_model_input_dtype(model_class, as_frame):
+    """The background must be routed in the model's input dtype, as X is.
+
+    scikit-learn casts its input to float32 before comparing it with a threshold.
+    In this test, the split threshold is t = float32(0.7) = 0.6999999881, the
+    midpoint of the two training points. The background row is the float64 value
+    0.7 = 0.69999999999999996, which lies 1.2e-8 above t. scikit-learn rounds it
+    to t, finds t <= t and sends it left. Compared in float64,
+    0.69999999999999996 > t, so without the cast shap sends it right.
+
+    Explaining the background row with itself makes every feature a null player,
+    so all SHAP values must be 0.
+    """
+    t = float(np.float32(0.7))
+    X_train = np.array([[t - 0.0625], [t + 0.0625]], dtype=np.float32)  # midpoint t
+    kwargs = {"n_estimators": 1, "bootstrap": False} if model_class is RandomForestClassifier else {}
+    model = model_class(random_state=0, **kwargs).fit(X_train, [0, 1])
+    estimator = model.estimators_[0] if model_class is RandomForestClassifier else model
+    assert estimator.tree_.threshold[0] == t
+
+    background = np.array([[0.7]], dtype=np.float64)
+    if as_frame:
+        background = pd.DataFrame(background, columns=["a"])
+
+    explainer = shap.TreeExplainer(model, data=background, feature_perturbation="interventional")
+    sv = explainer(background, check_additivity=False)
+    np.testing.assert_array_equal(sv.values, 0)
 
 
 def test_treelite_binary_classifier():
