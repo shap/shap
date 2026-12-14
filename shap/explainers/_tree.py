@@ -140,44 +140,47 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
         )
 
 
-def _pandas_categories_to_codes(model: Any, X: pd.DataFrame) -> pd.DataFrame:
+def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.DataFrame:
     """Replace the pandas categorical columns of X by the category codes that the model was trained on.
 
     Only XGBoost and LightGBM models keep these categories, so X is returned as it is for any other
-    model. ``model`` is the model, its booster or its TreeEnsemble.
+    model. A model that was not trained on them reads X by its own codes.
     """
-    columns = np.flatnonzero([isinstance(dtype, pd.CategoricalDtype) for dtype in X.dtypes])
+    columns = [i for i, dtype in enumerate(X.dtypes) if isinstance(dtype, pd.CategoricalDtype)]
     if len(columns) == 0:
         return X
-    model = getattr(model, "original_model", model)
-    booster = model.get_booster() if hasattr(model, "get_booster") else getattr(model, "booster_", model)
-    if safe_isinstance(booster, "xgboost.core.Booster"):
-        import xgboost
-
-        # XGBoost saves the training categories from version 3.1. With them as its reference, the
-        # DMatrix holds the training codes of X. It does not store missing values.
-        categories = booster.get_categories() if hasattr(booster, "get_categories") else None
-        reference = None if categories is None or categories.empty() else categories
-        data = xgboost.DMatrix(X, feature_types=reference, enable_categorical=True).get_data()[:, columns].tocoo()
-        codes = np.full(data.shape, np.nan)
-        codes[data.row, data.col] = data.data
-    elif safe_isinstance(booster, "lightgbm.basic.Booster"):
-        # LightGBM saves the training categories of the pandas categorical columns.
-        train_categories = booster.pandas_categorical
+    # The categories of each column, listed in the order of their codes.
+    own_categories = [X.dtypes.iloc[column].categories for column in columns]
+    if model.model_type == "xgboost":
+        # A model trained on a DataFrame by XGBoost 3.1 or later has the categories of each categorical
+        # feature, and none for a feature that it was trained on as a number.
+        mappings = model.category_mappings
+        train_categories: list[Any] = []
+        for column, own in zip(columns, own_categories):
+            categories = mappings.get(column, []) if mappings else own
+            if categories is None:
+                raise ValueError(
+                    "XGBoost 3.1 to 3.3 save category labels that are not ASCII wrongly, so the categories of"
+                    f" column {X.columns[column]!r} cannot be read. This is fixed in XGBoost 3.4."
+                )
+            unknown = own.difference(categories)
+            if len(unknown) > 0:  # XGBoost raises for these too
+                raise ValueError(
+                    f"Column {X.columns[column]!r} has the category {unknown[0]!r}, which the model was not trained on."
+                )
+            train_categories.append(categories)
+    elif model.model_type == "lightgbm":
+        # LightGBM saves the categories of the pandas categorical columns, and pairs them by their order.
+        train_categories = model.original_model.pandas_categorical
         if train_categories is None:  # the model was not trained on a DataFrame
-            train_categories = [X.dtypes.iloc[column].categories for column in columns]
-        codes = np.column_stack(
-            [
-                X.iloc[:, column].cat.set_categories(categories).cat.codes
-                for column, categories in zip(columns, train_categories, strict=True)
-            ]
-        ).astype(np.float64)
-        codes[codes < 0] = np.nan  # a missing value, or a category that the model was not trained on
+            train_categories = own_categories
     else:
         return X
     X = X.copy(deep=False)
-    for i, column in enumerate(columns):
-        X.isetitem(column, codes[:, i])
+    for column, categories in zip(columns, train_categories, strict=True):
+        codes = X.iloc[:, column].cat.set_categories(categories).cat.codes.to_numpy(np.float64)
+        codes[codes < 0] = np.nan  # a missing value, or (for LightGBM) a category that the model was not trained on
+        X.isetitem(column, codes)
     return X
 
 
@@ -1110,6 +1113,7 @@ class TreeEnsemble:
     tree_limit: int | None
     num_stacked_models: int
     cat_feature_indices: npt.NDArray[Any] | None
+    category_mappings: dict[int, list[Any] | None]
     original_model: Any
     children_left: npt.NDArray[np.int32]
     children_right: npt.NDArray[np.int32]
@@ -1149,6 +1153,7 @@ class TreeEnsemble:
         self.tree_limit = None  # used for limiting the number of trees we use by default (like from early stopping)
         self.num_stacked_models = 1  # If this is greater than 1 it means we have multiple stacked models with the same number of trees in each model (XGBoost multi-output style)
         self.cat_feature_indices = None  # If this is set it tells us which features are treated categorically
+        self.category_mappings = {}  # the training categories of a categorical feature, in the order of their codes
 
         # we use names like keras
         objective_name_map = {
@@ -1798,6 +1803,7 @@ class TreeEnsemble:
 
         self.num_stacked_models = loader.n_trees_per_iter
         self.cat_feature_indices = loader.cat_feature_indices
+        self.category_mappings = loader.category_mappings
         best_iteration = getattr(
             self.original_model,
             "best_iteration",
@@ -2471,6 +2477,7 @@ class XGBTreeModelLoader:
     split_types: list[npt.NDArray[Any]]
     categories: list[list[list[int]]]
     cat_feature_indices: npt.NDArray[Any] | None
+    category_mappings: dict[int, list[Any] | None]
 
     def __init__(self, xgb_model: Any) -> None:
         import xgboost as xgb
@@ -2495,6 +2502,23 @@ class XGBTreeModelLoader:
         # Therefore we need to unpack the gbtree key.
         if "gbtree" in booster and "model" not in booster:
             booster = booster["gbtree"]
+
+        # The training categories of each categorical feature, which XGBoost saves from version 3.1.
+        self.category_mappings = {}
+        for feature, encoding in enumerate(booster["model"].get("cats", {}).get("enc", [])):
+            if len(encoding.get("offsets", [])) > 0:  # strings, as UTF-8 bytes and the offset of each string
+                labels = np.asarray(encoding["values"]).astype(np.uint8).tobytes()
+                offsets = encoding["offsets"]
+                if not labels.isascii() and version.parse(xgb.__version__) < version.parse("3.4"):
+                    self.category_mappings[feature] = None  # XGBoost 3.1 to 3.3 save these strings wrongly
+                else:
+                    # A model saved by XGBoost 3.1 to 3.3 can hold broken strings, which then match no category.
+                    self.category_mappings[feature] = [
+                        labels[start:end].decode(errors="replace") for start, end in zip(offsets[:-1], offsets[1:])
+                    ]
+            elif len(encoding.get("values", [])) > 0:  # numbers
+                self.category_mappings[feature] = list(encoding["values"])
+
         # Check the input model doesn't have vector-leaf
         if booster["model"].get("iteration_indptr", None) is not None:
             # iteration_indptr was introduced in 2.0.
