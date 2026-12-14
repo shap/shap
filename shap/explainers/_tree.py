@@ -782,6 +782,12 @@ class TreeExplainer(Explainer):
                 getattr(self, "enable_experimental", False),
             )
         else:
+            if self.data is not None and self.feature_perturbation != "tree_path_dependent":
+                warnings.warn(
+                    "approximate=True (Saabas) uses the node covers stored in the model, not the background data. "
+                    "To run Saabas with covers reweighted by the background data, pass "
+                    'feature_perturbation="tree_path_dependent".'
+                )
             _cext.dense_tree_saabas(
                 self.model.children_left,
                 self.model.children_right,
