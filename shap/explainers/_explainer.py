@@ -180,6 +180,16 @@ class Explainer(Serializable):
         # if we are called directly (as opposed to through super()) then we convert ourselves to the subclass
         # that implements the specific algorithm that was chosen
         if self.__class__ is Explainer:
+            # An EBM object isn't callable. Unless the additive explainer will take it, explain its raw score.
+            from ._additive import EBM_TYPES, ebm_score_function
+
+            if safe_isinstance(model, EBM_TYPES):
+                use_additive = algorithm == "additive" or (
+                    algorithm == "auto" and explainers.AdditiveExplainer.supports_model_with_masker(model, self.masker)
+                )
+                if not use_additive:
+                    self.model = ebm_score_function(model)
+
             # do automatic algorithm selection
             # from .. import explainers
             if algorithm == "auto":
