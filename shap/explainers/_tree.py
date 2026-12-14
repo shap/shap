@@ -320,11 +320,9 @@ class TreeExplainer(Explainer):
             data = self.masker.data
             dtypes = getattr(self.masker, "data_dtypes", [])
             if any(isinstance(dtype, pd.CategoricalDtype) for dtype in dtypes):
-                # The masker holds the values of a DataFrame without their dtypes.
-                frame = pd.DataFrame(data, columns=self.masker.feature_names).astype(dtypes)
-                codes = _pandas_categories_to_codes(model, frame)
-                if codes is not frame:
-                    data = codes.to_numpy(dtype=np.float64, na_value=np.nan)
+                # The masker holds the values of a DataFrame without their dtypes, which preprocess_data
+                # needs to read the pandas categorical columns.
+                data = pd.DataFrame(data, columns=self.masker.feature_names).astype(dtypes)
         elif masker is not None:
             raise InvalidMaskerError(f"Unsupported masker type: {str(type(self.masker))}!")
 
@@ -333,9 +331,7 @@ class TreeExplainer(Explainer):
                 "TreeExplainer does not support clustered data inputs! Please use shap.Explainer or pass an unclustered masker!"
             )
 
-        if isinstance(data, pd.DataFrame):
-            self.data = data.values
-        elif isinstance(data, DenseData):
+        if isinstance(data, DenseData):
             self.data = data.data
         else:
             self.data = data
