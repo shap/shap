@@ -3025,6 +3025,16 @@ def test_nullable_pandas_dtype():
     assert not np.any(np.isnan(sv[~np.isnan(X_test.to_numpy(dtype=float, na_value=np.nan)).any(axis=1)]))
 
 
+@pytest.mark.parametrize("feature_perturbation", ["interventional", "tree_path_dependent"])
+def test_tree_explainer_with_sparse_background(feature_perturbation):
+    """A sparse background gives the same SHAP values as the same background in a dense array."""
+    X, y = sklearn.datasets.make_regression(n_samples=100, n_features=3, random_state=0)
+    model = DecisionTreeRegressor(max_depth=3, random_state=0).fit(X, y)
+    dense = shap.TreeExplainer(model, X[:20], feature_perturbation=feature_perturbation)
+    sparse = shap.TreeExplainer(model, scipy.sparse.csr_matrix(X[:20]), feature_perturbation=feature_perturbation)
+    np.testing.assert_allclose(sparse.shap_values(X[20:]), dense.shap_values(X[20:]))
+
+
 @pytest.mark.parametrize("n_outputs", [1, 3])
 @pytest.mark.parametrize("interactions", [False, True])
 def test_quadrature_matches_original(n_outputs, interactions):
@@ -3173,8 +3183,12 @@ def test_quadrature_preserves_approximate(with_background):
     X = rng.normal(size=(50, 3))
     model = DecisionTreeRegressor(max_depth=4, random_state=0).fit(X, X[:, 0] * X[:, 1])
     background = X if with_background else None
-    expected = shap.TreeExplainer(model, background).shap_values(X[:5], approximate=True)
-    actual = shap.TreeExplainer(model, background, enable_experimental=True).shap_values(X[:5], approximate=True)
+    expected = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent").shap_values(
+        X[:5], approximate=True
+    )
+    actual = shap.TreeExplainer(
+        model, background, feature_perturbation="tree_path_dependent", enable_experimental=True
+    ).shap_values(X[:5], approximate=True)
     np.testing.assert_array_equal(actual, expected)
 
 
@@ -3294,6 +3308,41 @@ def test_tree_explainer_with_sparse_input():
 
         actual_output = raw_predictions[:, class_idx]
         np.testing.assert_allclose(reconstructed_output, actual_output, atol=1e-5)
+
+
+def test_tree_explainer_with_sparse_input_xgboost():
+    """XGBoost reads an entry that a sparse matrix does not store as missing, and a stored 0 as 0."""
+    xgboost = pytest.importorskip("xgboost")
+    treelite = pytest.importorskip("treelite")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4)).round(1)
+    X[rng.random(X.shape) < 0.4] = 0.0
+    y = X[:, 0] + np.where(X[:, 1] == 0, 3.0, -1.0)
+    x_sparse = scipy.sparse.csr_matrix(X)
+    model = xgboost.XGBRegressor(n_estimators=10, max_depth=3).fit(x_sparse, y)
+
+    # The same matrix, except that the first 100 rows also store their zeros
+    x_stored_zeros = x_sparse.copy()
+    x_stored_zeros[:100] = X[:100]
+    assert not np.allclose(model.predict(x_stored_zeros), model.predict(x_sparse))
+
+    # A COO matrix that stores every entry twice, as two halves. XGBoost sums them.
+    coo = x_sparse.tocoo()
+    x_duplicates = scipy.sparse.coo_matrix(
+        (coo.data.repeat(2) / 2, (coo.row.repeat(2), coo.col.repeat(2))), shape=X.shape
+    )
+
+    # With background data, dense or sparse, shap runs its own algorithm on the sparse input.
+    # Treelite reads the sparse input as XGBoost does, so the converted model must give the same results.
+    for explained_model in [model, treelite.frontend.from_xgboost(model.get_booster())]:
+        for background in [X[:50], x_sparse[:50]]:
+            explainer = shap.TreeExplainer(explained_model, background)
+            np.testing.assert_allclose(explainer.expected_value, model.predict(background).mean(), atol=1e-4)
+            for x in [x_sparse, x_stored_zeros, x_duplicates]:
+                explanation = explainer(x)
+                np.testing.assert_allclose(
+                    explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
+                )
 
 
 def test_treelite_regressor():
