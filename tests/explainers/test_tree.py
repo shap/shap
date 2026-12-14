@@ -3183,8 +3183,12 @@ def test_quadrature_preserves_approximate(with_background):
     X = rng.normal(size=(50, 3))
     model = DecisionTreeRegressor(max_depth=4, random_state=0).fit(X, X[:, 0] * X[:, 1])
     background = X if with_background else None
-    expected = shap.TreeExplainer(model, background).shap_values(X[:5], approximate=True)
-    actual = shap.TreeExplainer(model, background, enable_experimental=True).shap_values(X[:5], approximate=True)
+    expected = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent").shap_values(
+        X[:5], approximate=True
+    )
+    actual = shap.TreeExplainer(
+        model, background, feature_perturbation="tree_path_dependent", enable_experimental=True
+    ).shap_values(X[:5], approximate=True)
     np.testing.assert_array_equal(actual, expected)
 
 

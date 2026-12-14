@@ -783,12 +783,13 @@ class TreeExplainer(Explainer):
             )
         else:
             if self.data is not None and self.feature_perturbation != "tree_path_dependent":
-                warnings.warn(
-                    "This Saabas computation uses the node covers stored in the model and "
-                    "ignores the background data provided in the TreeExplainer initialization. "
+                raise ExplainerError(
+                    "Background data was provided to TreeExplainer. "
                     "To run Saabas with covers reweighted by the background data, pass "
                     'feature_perturbation="tree_path_dependent" in TreeExplainer initialization '
-                    "and then use explainer.shap_values(X, approximate=True)."
+                    "and then use explainer.shap_values(X, approximate=True). "
+                    "To run the normal Saabas computation with the node covers stored in the model, "
+                    "initialize TreeExplainer without background data."
                 )
             _cext.dense_tree_saabas(
                 self.model.children_left,
