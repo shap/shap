@@ -3672,6 +3672,18 @@ def test_pandas_categorical_columns(library):
     else:
         np.testing.assert_allclose(tree_ensemble.predict(X_unseen), predict(X_unseen), atol=1e-4)
 
+    # A model trained on the codes keeps no categories, so a frame is read by its own codes, as the library does.
+    if library == "lightgbm":
+        model_on_codes = lightgbm.LGBMRegressor(n_estimators=20, num_leaves=8, verbose=-1)
+        model_on_codes.fit(X_codes, y, categorical_feature=[1, 2])
+    else:
+        model_on_codes = xgboost.XGBRegressor(
+            n_estimators=20, max_depth=3, enable_categorical=True, feature_types=["q", "c", "c", "q"]
+        ).fit(X_codes, y)
+    expected = shap.TreeExplainer(model_on_codes, X_codes[-100:])(X_codes[:100])
+    explanation = shap.TreeExplainer(model_on_codes, X[-100:])(X[:100])
+    np.testing.assert_allclose(explanation.values, expected.values, atol=1e-8)
+
     # Without background data, the library computes the values itself, and so does XGBoost for the
     # interaction values. They are passed the DataFrame, also when the model is a booster.
     for tree_model in [model, model.booster_ if library == "lightgbm" else model.get_booster()]:
@@ -3696,6 +3708,16 @@ def test_pandas_categorical_column_with_non_code_categories_raises():
     for explainer_class in [shap.TreeExplainer, shap.Explainer]:
         with pytest.raises(NotImplementedError, match="Pandas categorical columns"):
             explainer_class(model, X)
+
+
+def test_pandas_categorical_column_of_other_models_is_read_by_its_values():
+    """Other models, such as scikit-learn's, read a pandas categorical column by its values."""
+    X = pd.DataFrame(
+        {"c": pd.Categorical(np.repeat([30, 10, 20], 20), categories=[30, 10, 20]), "x": np.linspace(0, 1, 60)}
+    )
+    model = DecisionTreeRegressor(max_depth=3, random_state=0).fit(X, X["c"].astype(float) + X["x"])
+    explanation = shap.TreeExplainer(model, X)(X)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, model.predict(X), atol=1e-6)
 
 
 def test_xgboost_custom_missing_value_raises():
