@@ -3625,6 +3625,78 @@ def test_hist_gradient_boosting_categorical_splits():
         )
 
 
+@pytest.mark.parametrize("classifier", [False, True])
+def test_hist_gradient_boosting_categorical_columns_of_any_dtype(classifier):
+    """A HistGradientBoosting model's categorical columns are read as the codes of its OrdinalEncoder.
+
+    The encoder numbers the values seen in training 0, 1, 2, ... in sorted order, whatever the column's
+    dtype, and turns any other value into NaN, which follows the missing value's branch.
+    """
+    rng = np.random.default_rng(0)
+    colors = ["red", "green", "blue", "pink"]
+    X = pd.DataFrame(
+        {
+            "number": rng.normal(size=1000),
+            "color": pd.Categorical(rng.choice(colors, size=1000), categories=colors),  # not in sorted order
+            "city": rng.choice(["Oslo", "Lima", "Rome"], size=1000).astype(object),
+            "size": rng.choice([3, 9, 100, 4074], size=1000),
+        }
+    )
+    y = X["number"] * (X["color"] == "green") + 2 * (X["city"] == "Rome") + np.isin(X["size"], [9, 4074])
+    X.loc[::15, "color"] = np.nan
+    categorical = ["color", "city", "size"]
+    if classifier:
+        y = (y > y.median()).astype(int)
+        model = sklearn.ensemble.HistGradientBoostingClassifier(max_iter=20, categorical_features=categorical)
+    else:
+        model = sklearn.ensemble.HistGradientBoostingRegressor(max_iter=20, categorical_features=categorical)
+    model.fit(X, y)
+
+    # Values that the model was not trained on, in a frame whose category dtype is in another order
+    X_explain = X[:100].copy()
+    X_explain["color"] = (
+        X_explain["color"].cat.add_categories("black").cat.reorder_categories(["black", "pink", "blue", "green", "red"])
+    )
+    X_explain.loc[:4, "color"] = "black"
+    X_explain.loc[5:9, "size"] = 5
+    X_explain.loc[10:14, "city"] = None
+    raw_prediction = model._raw_predict(X_explain)[:, 0]
+    np.testing.assert_allclose(shap.TreeExplainer(model).model.predict(X_explain), raw_prediction, atol=1e-10)
+
+    # The same model, trained on the encoder's codes as numbers, explains the codes in the same way
+    encoder = model._preprocessor.named_transformers_["encoder"]
+    model_on_codes = sklearn.base.clone(model).set_params(categorical_features=[1, 2, 3])
+    X_codes = X.assign(**dict(zip(categorical, encoder.transform(X[categorical]).T))).to_numpy(float)
+    model_on_codes.fit(X_codes, y)
+    X_explain_codes = X_explain.assign(**dict(zip(categorical, encoder.transform(X_explain[categorical]).T)))
+    X_explain_codes = X_explain_codes.to_numpy(float)
+
+    for background, background_codes in [(None, None), (X[-100:], X_codes[-100:])]:
+        explainer = shap.TreeExplainer(model, background)
+        explanation = explainer(X_explain)
+        np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, raw_prediction, atol=1e-6)
+        expected = shap.TreeExplainer(model_on_codes, background_codes)(X_explain_codes)
+        np.testing.assert_allclose(explanation.values, expected.values, atol=1e-8)
+        assert pd.DataFrame(explanation.data).equals(pd.DataFrame(X_explain.values))  # the values, not the codes
+        if background is None:
+            interactions = explainer(X_explain, interactions=True).values
+            np.testing.assert_allclose(interactions.sum(axis=2), explanation.values, atol=1e-6)
+        # One row, as a Series and as an array of objects
+        for row in [X_explain.iloc[0], X_explain.to_numpy()[0]]:
+            np.testing.assert_allclose(explainer.shap_values(row), explanation.values[0], atol=1e-6)
+
+
+def test_hist_gradient_boosting_more_than_53_categories_raise():
+    """The encoder numbers the categories 0, 1, 2, ..., so a set can hold codes above 52 only from 54 categories on."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"c": pd.Categorical(rng.choice([f"c{i:02d}" for i in range(60)], size=3000))})
+    y = rng.normal(size=60)[X["c"].cat.codes]
+    model = sklearn.ensemble.HistGradientBoostingRegressor(max_iter=5, categorical_features="from_dtype").fit(X, y)
+
+    with pytest.raises(NotImplementedError, match="more than 53 categories"):
+        shap.TreeExplainer(model, X[:20])
+
+
 @pytest.mark.parametrize("library", ["lightgbm", "xgboost"])
 def test_interventional_categorical_codes_above_52_raise(library):
     X = np.repeat(np.arange(60.0), 10)[:, None]
