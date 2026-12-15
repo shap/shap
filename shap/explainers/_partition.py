@@ -7,8 +7,9 @@ import numpy as np
 import numpy.typing as npt
 from tqdm.auto import tqdm
 
-from .. import Explanation, links
+from .. import links
 from .._cutils import lower_credit
+from .._explanation import Explanation
 from ..models import Model
 from ..utils import MaskedModel, OpChain, make_masks, safe_isinstance
 from ._explainer import Explainer
