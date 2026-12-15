@@ -102,15 +102,15 @@ def force(
         will be displayed.
 
     ax : matplotlib Axes, optional
-        Axes object to draw the plot onto, otherwise uses the current Axes.
+        Axes object to draw the plot onto, otherwise creates a new figure.
         Only applicable when ``matplotlib`` is set to True.
 
     Returns
     -------
-    BaseVisualizer, matplotlib Axes, or None
+    BaseVisualizer, matplotlib Figure, matplotlib Axes, or None
         When ``matplotlib=False``, returns a visualizer object.
-        When ``matplotlib=True``, returns the :external+mpl:class:`~matplotlib.axes.Axes` object with the plot drawn
-        onto it if ``show=False``, or ``None`` if ``show=True``.
+        When ``matplotlib=True`` and ``show=False``, returns ``ax`` if it was provided, otherwise the new
+        :external+mpl:class:`~matplotlib.figure.Figure`. Returns ``None`` if ``show=True``.
 
     """
     if ax is not None and not matplotlib:

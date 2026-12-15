@@ -215,9 +215,11 @@ def waterfall(shap_values, max_display=10, show=True, ax: plt.Axes | None = None
         arrow_obj = ax.arrow(
             pos_lefts[i],
             pos_inds[i],
-            dist - hl_scaled,
+            # a zero length arrow is drawn sideways by matplotlib, so keep a sliver for zero values
+            dist or -hl_scaled,
             0,
             head_length=min(dist, hl_scaled),
+            length_includes_head=True,
             color=style.primary_color_positive,
             width=bar_width,
             head_width=bar_width,
@@ -264,9 +266,10 @@ def waterfall(shap_values, max_display=10, show=True, ax: plt.Axes | None = None
         arrow_obj = ax.arrow(
             neg_lefts[i],
             neg_inds[i],
-            -(-dist - hl_scaled),
+            dist or hl_scaled,
             0,
             head_length=min(-dist, hl_scaled),
+            length_includes_head=True,
             color=style.primary_color_negative,
             width=bar_width,
             head_width=bar_width,

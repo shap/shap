@@ -192,23 +192,30 @@ def test_force_matplotlib_ax_logit_link():
     plt.close("all")
 
 
-def test_force_matplotlib_default_ax_returns_axes():
-    """With ax=None and show=False, force(matplotlib=True) draws on current axes and returns it."""
-    rs = np.random.RandomState(0)
-    fig = plt.figure()
-    ax = fig.gca()
+def test_force_matplotlib_default_ax_returns_new_figure():
+    """With ax=None and show=False, each force(matplotlib=True) call draws on a new figure and returns it."""
+    names = ["a", "b"]
+    values = np.array([-0.5, 0.2])
 
-    ret = shap.plots.force(
-        0.5,
-        rs.randn(5),
-        [f"f{i}" for i in range(5)],
-        matplotlib=True,
-        figsize=(16, 3),
-        show=False,
-    )
+    first = shap.plots.force(0.5, values, names, matplotlib=True, figsize=(16, 3), show=False)
+    second = shap.plots.force(0.5, values, names, matplotlib=True, show=False)
 
-    assert ret is ax
-    assert tuple(fig.get_size_inches()) == pytest.approx((16, 3))
+    assert isinstance(first, plt.Figure)
+    assert isinstance(second, plt.Figure)
+    assert first is not second
+    assert tuple(first.get_size_inches()) == pytest.approx((16, 3))
+    plt.close("all")
+
+
+@pytest.mark.parametrize("scale", ["log", "logit"])
+def test_force_matplotlib_ax_resets_scale(scale):
+    """A supplied axes with a non-linear x scale is reset for an identity link force plot."""
+    fig, ax = plt.subplots()
+    ax.set_xscale(scale)
+
+    shap.plots.force(-1.0, np.array([-0.5, 0.2]), ["a", "b"], matplotlib=True, show=False, ax=ax)
+
+    assert ax.get_xscale() == "linear"
     plt.close("all")
 
 

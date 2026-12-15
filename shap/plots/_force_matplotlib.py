@@ -349,14 +349,14 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05, ax: 
     offset_text = (np.abs(total_neg) + np.abs(total_pos)) * 0.04
 
     # Define plots
+    user_ax = ax
     if ax is None:
-        ax = plt.gca()
-        fig = plt.gcf()
-        if figsize is not None:
-            fig.set_size_inches(figsize)
+        fig, ax = plt.subplots(figsize=figsize)
     else:
         fig = ax.get_figure()  # type: ignore[assignment]
         assert fig is not None
+        # a supplied axes may carry over a log or logit scale from an earlier plot
+        ax.set_xscale("linear")
 
     # Compute axis limit
     update_axis_limits(ax, total_pos, pos_features, total_neg, neg_features, base_value, out_value)
@@ -426,4 +426,4 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05, ax: 
     if show:
         plt.show()
     else:
-        return ax
+        return fig if user_ax is None else user_ax

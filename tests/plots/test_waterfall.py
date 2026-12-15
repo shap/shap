@@ -1,3 +1,4 @@
+import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -158,4 +159,44 @@ def test_waterfall_default_ax_returns_axes():
 
     assert ret is ax
     assert tuple(fig.get_size_inches()) == pytest.approx((8, 5 * 0.5 + 1.5))
+    plt.close("all")
+
+
+def test_waterfall_arrow_direction_on_narrow_axes():
+    """Arrows shorter than the arrow head still point the right way and span their contribution."""
+    explanation = shap.Explanation(
+        values=np.array([3.0, -2.0, 0.3, -0.2]),
+        base_values=0.0,
+        data=np.arange(4.0),
+        feature_names=list("abcd"),
+    )
+    fig = plt.figure(figsize=(2, 3.5))
+    ax = fig.add_axes((0.125, 0.11, 0.775, 0.77))
+    ax.set_xlim(-4, 6)
+
+    shap.plots.waterfall(explanation, show=False, ax=ax)
+
+    arrows = [patch for patch in ax.patches if isinstance(patch, matplotlib.patches.FancyArrow)]
+    spans = [(arrow.get_xy()[:, 0].min(), arrow.get_xy()[:, 0].max()) for arrow in arrows]
+    # positive arrows are drawn first, then negative ones
+    np.testing.assert_allclose(spans, [(-1.9, 1.1), (-0.2, 0.1), (-1.9, 0.1), (-0.2, 0.0)], atol=1e-9)
+    plt.close("all")
+
+
+def test_waterfall_zero_contribution_does_not_stretch_axis():
+    """A zero contribution is drawn as a small sliver, not as a wide line that rescales the plot."""
+    explanation = shap.Explanation(
+        values=np.array([0.3, 0.0, -0.2, 0.1]),
+        base_values=0.0,
+        data=np.arange(4.0),
+        feature_names=list("abcd"),
+    )
+    fig, ax = plt.subplots(figsize=(8, 4))
+
+    shap.plots.waterfall(explanation, show=False, ax=ax)
+
+    arrows = [patch for patch in ax.patches if isinstance(patch, matplotlib.patches.FancyArrow)]
+    widths = [np.ptp(arrow.get_xy()[:, 0]) for arrow in arrows]
+    assert min(widths) < 0.05
+    assert ax.get_xlim()[0] > -0.2
     plt.close("all")
