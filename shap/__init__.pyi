@@ -51,6 +51,7 @@ from .utils._legacy import kmeans
 __version__: str
 have_matplotlib: bool
 GPUTreeExplainer: typing.Any
+GPUTree: typing.Any  # alias of GPUTreeExplainer
 
 __all__ = [
     "ActionOptimizer",

@@ -54,15 +54,19 @@ def _has_matplotlib() -> bool:
     return importlib.util.find_spec("matplotlib") is not None
 
 
-_eager_import = os.environ.get("EAGER_IMPORT", "") not in ("0", "")
-if _eager_import and not _has_matplotlib():
-    _prev_eager = os.environ.pop("EAGER_IMPORT")
-    try:
-        _lazy_getattr, _lazy_dir, _lazy_all = lazy.attach_stub(__name__, __file__)
-    finally:
-        os.environ["EAGER_IMPORT"] = _prev_eager
-else:
+_eager_env = os.environ.get("EAGER_IMPORT")
+_eager_import = _eager_env not in (None, "", "0")
+
+# lazy-loader 0.4 treats any non-empty value (including "0") as eager, and its eager mode cannot
+# handle a missing matplotlib, so hide the variable from it in both of those cases
+_hide_eager_env = _eager_env is not None and (not _eager_import or not _has_matplotlib())
+if _hide_eager_env:
+    del os.environ["EAGER_IMPORT"]
+try:
     _lazy_getattr, _lazy_dir, _lazy_all = lazy.attach_stub(__name__, __file__)
+finally:
+    if _eager_env is not None:
+        os.environ["EAGER_IMPORT"] = _eager_env
 
 __all__ = sorted({*_lazy_all, "GPUTreeExplainer"})
 
@@ -78,19 +82,16 @@ def __getattr__(name: str):
         return UnsupportedModule()
     if name in _PLOT_FUNC_ATTRS and not _has_matplotlib():
         return unsupported
-    return _lazy_getattr(name)
+    # cache the result, which lazy-loader < 0.6 does not do for attributes
+    value = globals()[name] = _lazy_getattr(name)
+    return value
 
 
 def __dir__() -> list[str]:
     return sorted({*__all__, "__version__"})
 
 
-if _eager_import and not _has_matplotlib():
+if _eager_import:
     for _attr in _lazy_all:
-        if _attr == "plots":
-            globals()["plots"] = UnsupportedModule()
-        elif _attr in _PLOT_FUNC_ATTRS:
-            globals()[_attr] = unsupported
-        else:
-            _lazy_getattr(_attr)
+        globals()[_attr] = __getattr__(_attr)
     del _attr
