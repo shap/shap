@@ -118,17 +118,16 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
             " and no background data."
         )
     # The models split on category codes, while shap reads a pandas categorical column's categories.
-    # LightGBM uses the codes of every pandas categorical column, also where it splits on them as numbers.
+    # For XGBoost and LightGBM models, _pandas_categories_to_codes replaces them by the codes.
     dtypes = X.dtypes if isinstance(X, pd.DataFrame) else getattr(X, "data_dtypes", [])  # X can be a masker
     include_pandas_categorical_column = any(
         isinstance(dtype, pd.CategoricalDtype) and not dtype.categories.equals(pd.RangeIndex(len(dtype.categories)))
         for dtype in dtypes
     )
-    if (np.any(categorical) or model.model_type == "lightgbm") and include_pandas_categorical_column:
+    if np.any(categorical) and model.model_type not in ("xgboost", "lightgbm") and include_pandas_categorical_column:
         raise NotImplementedError(
-            "Pandas categorical columns whose categories are not their codes 0, 1, 2, ... are not yet"
-            " supported by shap's own algorithms. You can pass the category codes instead, or use"
-            ' TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
+            "Pandas categorical columns whose categories are not their codes 0, 1, 2, ... are only supported"
+            " for XGBoost and LightGBM models. You can pass the category codes instead."
         )
     # A model built with missing=0 makes XGBoost read a 0 as "no value". It then follows the split's
     # missing branch, while shap's own algorithms would read the 0 as an ordinary value, or as category 0.
@@ -139,6 +138,50 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
             " shap's own algorithms would read it as an ordinary value. This is not yet supported. You can still"
             ' use TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
         )
+
+
+def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.DataFrame:
+    """Replace the pandas categorical columns of X by the category codes that the model was trained on.
+
+    XGBoost and LightGBM models are supported for now, and X is returned as it is for any other model.
+    A model that was not trained on these categories reads X by its own codes.
+    """
+    categorical_columns = [i for i, dtype in enumerate(X.dtypes) if isinstance(dtype, pd.CategoricalDtype)]
+    if len(categorical_columns) == 0:
+        return X
+    # The categories of each categorical column of X, listed in the order of their codes.
+    feature_categories = [X.dtypes.iloc[column].categories for column in categorical_columns]
+    if model.model_type == "xgboost":
+        # A model trained on a DataFrame by XGBoost 3.1 or later has the categories of each categorical
+        # feature, and none for a feature that it was trained on as a number.
+        mappings = model.category_mappings
+        train_categories: list[Any] = []
+        for column, X_column_categories in zip(categorical_columns, feature_categories):
+            categories = mappings.get(column, []) if mappings else X_column_categories
+            if categories is None:
+                raise ValueError(
+                    "XGBoost 3.1 to 3.3 save category labels that are not ASCII wrongly, so the categories of"
+                    f" column {X.columns[column]!r} cannot be read. This is fixed in XGBoost 3.4."
+                )
+            unknown = X_column_categories.difference(categories)
+            if len(unknown) > 0:  # XGBoost raises for these too
+                raise ValueError(
+                    f"Column {X.columns[column]!r} has the category {unknown[0]!r}, which the model was not trained on."
+                )
+            train_categories.append(categories)
+    elif model.model_type == "lightgbm":
+        # LightGBM saves the categories of the pandas categorical columns, and pairs them by their order.
+        train_categories = model.original_model.pandas_categorical
+        if train_categories is None:  # the model was not trained on a DataFrame
+            train_categories = feature_categories
+    else:
+        return X
+    X = X.copy(deep=False)
+    for column, categories in zip(categorical_columns, train_categories, strict=True):
+        codes = X.iloc[:, column].cat.set_categories(categories).cat.codes.to_numpy(np.float64)
+        codes[codes < 0] = np.nan  # a missing value, or (for LightGBM) a category that the model was not trained on
+        X.isetitem(column, codes)
+    return X
 
 
 class TreeExplainer(Explainer):
@@ -278,6 +321,11 @@ class TreeExplainer(Explainer):
 
         if type(self.masker) is maskers.Independent:
             data = self.masker.data
+            dtypes = getattr(self.masker, "data_dtypes", [])
+            if any(isinstance(dtype, pd.CategoricalDtype) for dtype in dtypes):
+                # The masker holds the values of a DataFrame without their dtypes, which preprocess_data
+                # needs to read the pandas categorical columns.
+                data = pd.DataFrame(data, columns=self.masker.feature_names).astype(dtypes)
         elif masker is not None:
             raise InvalidMaskerError(f"Unsupported masker type: {str(type(self.masker))}!")
 
@@ -286,9 +334,7 @@ class TreeExplainer(Explainer):
                 "TreeExplainer does not support clustered data inputs! Please use shap.Explainer or pass an unclustered masker!"
             )
 
-        if isinstance(data, pd.DataFrame):
-            self.data = data.values
-        elif isinstance(data, DenseData):
+        if isinstance(data, DenseData):
             self.data = data.data
         else:
             self.data = data
@@ -319,7 +365,7 @@ class TreeExplainer(Explainer):
 
         _safe_check_tree_instance_experimental(model)
 
-        self.data_missing = None if self.data is None else pd.isna(self.data)
+        self.data_missing = None
         self.enable_experimental = enable_experimental
         self.feature_perturbation = feature_perturbation
         self.expected_value = None
@@ -330,12 +376,7 @@ class TreeExplainer(Explainer):
             # without round-tripping through an external model object.
             self.model = model
         else:
-            self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
-        # Route the background in the model's input dtype, as X is in _validate_inputs. sklearn
-        # compares float32(x) <= threshold, so a float64 background can take a different branch
-        # than the model does when a value lies within float32 rounding of a threshold.
-        if self.data is not None and self.data.dtype.kind in "biuf" and self.data.dtype != self.model.input_dtype:
-            self.data = self.data.astype(self.model.input_dtype)
+            self.model = TreeEnsemble(model, model_output=model_output)
         self.model_output = model_output
         if self.data is not None and self.model.trees is not None:
             _categorical_or_custom_missing_value_unsupported(self.model, masker)
@@ -365,19 +406,27 @@ class TreeExplainer(Explainer):
 
             _check_xgboost_version(xgboost.__version__)
 
-        # compute the expected value if we have a parsed tree for the cext
-        if self.model.model_output == "log_loss":
-            self.expected_value = self.__dynamic_expected_value
-        elif data is not None:
+        # preprocess the background data in the same way as the data to explain
+        if self.data is not None:
             try:
-                self.expected_value = self.model.predict(self.data).mean(0)  # type: ignore[union-attr]
+                self.data = self.model.preprocess_data(self.data)
             except ValueError:
                 raise ExplainerError(
                     "TreeExplainer could not evaluate the model on the background data, which usually means that it"
                     " holds values that are not numbers. For XGBoost and LightGBM models, pass a categorical column as"
-                    " its category codes. Otherwise use"
+                    " a pandas categorical or as its category codes. Otherwise use"
                     ' shap.TreeExplainer(model, feature_perturbation="tree_path_dependent") with no background data.'
                 )
+            self.data_missing = np.isnan(self.data, dtype=bool)
+            if feature_perturbation == "tree_path_dependent" and not isinstance(model, TreeEnsemble):
+                # build the ensemble again, so that the node weights are computed from the preprocessed background
+                self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
+
+        # compute the expected value if we have a parsed tree for the cext
+        if self.model.model_output == "log_loss":
+            self.expected_value = self.__dynamic_expected_value
+        elif data is not None:
+            self.expected_value = self.model.predict(self.data).mean(0)  # type: ignore[union-attr]
             if hasattr(self.expected_value, "__len__") and len(self.expected_value) == 1:
                 self.expected_value = self.expected_value[0]
         elif hasattr(self.model, "node_sample_weight"):
@@ -502,7 +551,7 @@ class TreeExplainer(Explainer):
 
     def _validate_inputs(
         self,
-        X: npt.NDArray[Any] | pd.Series | pd.DataFrame | scipy.sparse.sparray | scipy.sparse.spmatrix,
+        X: npt.NDArray[Any],
         y: npt.NDArray[Any] | pd.Series | None,
         tree_limit: int | None,
         check_additivity: bool,
@@ -520,19 +569,11 @@ class TreeExplainer(Explainer):
 
         if tree_limit < 0 or tree_limit > self.model.values.shape[0]:
             tree_limit = self.model.values.shape[0]
-        # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
-        if isinstance(X, (pd.Series, pd.DataFrame)):
-            X = X.to_numpy(dtype=self.model.input_dtype, na_value=np.nan)
-
-        if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
-            X = X.toarray()
 
         flat_output = False
         if len(X.shape) == 1:
             flat_output = True
             X = X.reshape(1, X.shape[0])
-        if X.dtype != self.model.input_dtype:
-            X = X.astype(self.model.input_dtype)
         X_missing = np.isnan(X, dtype=bool)
         if y is not None:
             y = np.asarray(y)
@@ -593,7 +634,8 @@ class TreeExplainer(Explainer):
             if not isinstance(X, xgboost.core.DMatrix):
                 # Retrieve any DMatrix properties if they have been set on the TreeEnsemble Class
                 dmatrix_props = getattr(self.model, "_xgb_dmatrix_props", {})
-                X = xgboost.DMatrix(X, **dmatrix_props)
+                # XGBoost before 3.3 only reads pandas categorical columns with enable_categorical=True.
+                X = xgboost.DMatrix(X, **{**dmatrix_props, "enable_categorical": True})
             phi = self.model.original_model.predict(
                 X,
                 iteration_range=(0, n_iterations),
@@ -752,6 +794,7 @@ class TreeExplainer(Explainer):
                 return phi
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
+        X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
@@ -786,6 +829,15 @@ class TreeExplainer(Explainer):
                 getattr(self, "enable_experimental", False),
             )
         else:
+            if self.data is not None and self.feature_perturbation != "tree_path_dependent":
+                raise ExplainerError(
+                    "Background data was provided to TreeExplainer. "
+                    "To run Saabas with covers reweighted by the background data, pass "
+                    'feature_perturbation="tree_path_dependent" in TreeExplainer initialization '
+                    "and then use explainer.shap_values(X, approximate=True). "
+                    "To run the normal Saabas computation with the node covers stored in the model, "
+                    "initialize TreeExplainer without background data."
+                )
             _cext.dense_tree_saabas(
                 self.model.children_left,
                 self.model.children_right,
@@ -892,7 +944,7 @@ class TreeExplainer(Explainer):
             import xgboost
 
             if not isinstance(X, xgboost.core.DMatrix):
-                X = xgboost.DMatrix(X)
+                X = xgboost.DMatrix(X, enable_categorical=True)
 
             n_iterations = _xgboost_n_iterations(tree_limit, self.model.num_stacked_models)
             phi = self.model.original_model.predict(
@@ -935,6 +987,7 @@ class TreeExplainer(Explainer):
                 return phi[:, :-1, :-1]
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
+        X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
         # run the core algorithm using the C extension
         assert_import("cext")
@@ -1056,6 +1109,7 @@ class TreeEnsemble:
     tree_limit: int | None
     num_stacked_models: int
     cat_feature_indices: npt.NDArray[Any] | None
+    category_mappings: dict[int, list[Any] | None]
     original_model: Any
     children_left: npt.NDArray[np.int32]
     children_right: npt.NDArray[np.int32]
@@ -1095,6 +1149,7 @@ class TreeEnsemble:
         self.tree_limit = None  # used for limiting the number of trees we use by default (like from early stopping)
         self.num_stacked_models = 1  # If this is greater than 1 it means we have multiple stacked models with the same number of trees in each model (XGBoost multi-output style)
         self.cat_feature_indices = None  # If this is set it tells us which features are treated categorically
+        self.category_mappings = {}  # the training categories of a categorical feature, in the order of their codes
 
         # we use names like keras
         objective_name_map = {
@@ -1660,6 +1715,7 @@ class TreeEnsemble:
             self.base_offset = model.init_params[param_idx]
         elif safe_isinstance(model, ["treelite.Model", "treelite.core.Model"]):
             assert_import("treelite")
+            self.model_type = "treelite"
             self.original_model = model
             loader = TreeliteModelLoader(model)
             self.trees = loader.get_trees(data=data, data_missing=data_missing)
@@ -1743,6 +1799,7 @@ class TreeEnsemble:
 
         self.num_stacked_models = loader.n_trees_per_iter
         self.cat_feature_indices = loader.cat_feature_indices
+        self.category_mappings = loader.category_mappings
         best_iteration = getattr(
             self.original_model,
             "best_iteration",
@@ -1800,9 +1857,52 @@ class TreeEnsemble:
 
         return transform
 
+    def preprocess_data(
+        self,
+        X: npt.NDArray[Any] | pd.Series | pd.DataFrame | scipy.sparse.sparray | scipy.sparse.spmatrix,
+    ) -> npt.NDArray[Any]:
+        """Convert a dataset to the array that the tree algorithms read.
+
+        The background data, the data to explain and the input of :meth:`predict` all go through
+        this method, so that they are preprocessed in the same way.
+
+        Parameters
+        ----------
+        X : numpy.ndarray, pandas.Series, pandas.DataFrame or scipy.sparse matrix
+            The dataset to preprocess.
+
+        Returns
+        -------
+        numpy.ndarray
+            An array with the input dtype of the model, in which a missing value is NaN. The
+            preprocessing is done on a copy, so the given data is never modified. When no
+            preprocessing is needed, the input array itself is returned (not a copy), so make
+            sure that the output of this method is not modified later on.
+
+        """
+        if isinstance(X, pd.DataFrame):
+            X = _pandas_categories_to_codes(self, X)
+        # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
+        if isinstance(X, (pd.Series, pd.DataFrame)):
+            X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
+
+        if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
+            if self.model_type in ("xgboost", "treelite"):
+                # XGBoost and Treelite read an entry that a sparse matrix does not store as missing, not as 0.
+                # XGBoost converts COO input to CSR, which sums the entries stored more than once.
+                stored = scipy.sparse.coo_array(X.tocsr() if X.format == "coo" else X)  # type: ignore[union-attr]
+                X = np.full(stored.shape, np.nan, dtype=self.input_dtype)
+                X[stored.coords] = stored.data
+            else:
+                X = X.toarray()
+
+        if X.dtype != self.input_dtype:
+            X = X.astype(self.input_dtype)
+        return X
+
     def predict(
         self,
-        X: npt.NDArray[Any] | pd.Series | pd.DataFrame,
+        X: npt.NDArray[Any] | pd.Series | pd.DataFrame | scipy.sparse.sparray | scipy.sparse.spmatrix,
         y: npt.NDArray[Any] | None = None,
         output: str | None = None,
         tree_limit: int | None = None,
@@ -1833,15 +1933,11 @@ class TreeEnsemble:
         if tree_limit is None:
             tree_limit = -1 if self.tree_limit is None else self.tree_limit
 
-        # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
-        if isinstance(X, (pd.Series, pd.DataFrame)):
-            X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
+        X = self.preprocess_data(X)
         flat_output = False
         if len(X.shape) == 1:
             flat_output = True
             X = X.reshape(1, X.shape[0])
-        if X.dtype.type != self.input_dtype:
-            X = X.astype(self.input_dtype)
         X_missing = np.isnan(X, dtype=bool)
         if y is not None:
             y = np.asarray(y)
@@ -2377,6 +2473,7 @@ class XGBTreeModelLoader:
     split_types: list[npt.NDArray[Any]]
     categories: list[list[list[int]]]
     cat_feature_indices: npt.NDArray[Any] | None
+    category_mappings: dict[int, list[Any] | None]
 
     def __init__(self, xgb_model: Any) -> None:
         import xgboost as xgb
@@ -2401,6 +2498,23 @@ class XGBTreeModelLoader:
         # Therefore we need to unpack the gbtree key.
         if "gbtree" in booster and "model" not in booster:
             booster = booster["gbtree"]
+
+        # The training categories of each categorical feature, which XGBoost saves from version 3.1.
+        self.category_mappings = {}
+        for feature, encoding in enumerate(booster["model"].get("cats", {}).get("enc", [])):
+            if len(encoding.get("offsets", [])) > 0:  # strings, as UTF-8 bytes and the offset of each string
+                labels = np.asarray(encoding["values"]).astype(np.uint8).tobytes()
+                offsets = encoding["offsets"]
+                if not labels.isascii() and version.parse(xgb.__version__) < version.parse("3.4"):
+                    self.category_mappings[feature] = None  # XGBoost 3.1 to 3.3 save these strings wrongly
+                else:
+                    # A model saved by XGBoost 3.1 to 3.3 can hold broken strings, which then match no category.
+                    self.category_mappings[feature] = [
+                        labels[start:end].decode(errors="replace") for start, end in zip(offsets[:-1], offsets[1:])
+                    ]
+            elif len(encoding.get("values", [])) > 0:  # numbers
+                self.category_mappings[feature] = list(encoding["values"])
+
         # Check the input model doesn't have vector-leaf
         if booster["model"].get("iteration_indptr", None) is not None:
             # iteration_indptr was introduced in 2.0.
