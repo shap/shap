@@ -109,28 +109,26 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
 
 
 def _hist_gradient_boosting_splits(model: Any, predictor: Any) -> tuple[npt.NDArray[Any], npt.NDArray[np.float64]]:
-    """Return the features and thresholds of a HistGradientBoosting tree in terms of the model's input.
+    """Return the features and thresholds of a HistGradientBoosting tree in terms of the model's input columns.
 
     Its categorical splits send the categories in their set left, as LightGBM's do, so they are encoded as the
     LightGBM loader does. Since scikit-learn 1.4, a model with categorical features moves their columns to the
-    front and replaces their values by codes 0, 1, 2, ....
+    front and replaces their values by codes 0, 1, 2, ...: the features are mapped back to the input columns,
+    and the sets keep these codes, which _pandas_categories_to_codes gives the data too.
     """
     nodes = predictor.nodes
     features = nodes["feature_idx"].astype(np.int32)  # uint32 before scikit-learn 1.3
     thresholds = nodes["num_threshold"].astype(np.float64)
-    preprocessor = getattr(model, "_preprocessor", None)  # missing in models from scikit-learn < 1.4
-    if preprocessor is not None:
+    if getattr(model, "_preprocessor", None) is not None:  # missing in models from scikit-learn < 1.4
         # The trees see the categorical columns first, then the others, each group in input order
         is_categorical = model.is_categorical_
         features = np.concatenate([np.flatnonzero(is_categorical), np.flatnonzero(~is_categorical)])[features]
     for node in np.flatnonzero(nodes["is_categorical"]):
         bitset = predictor.raw_left_cat_bitsets[nodes["bitset_idx"][node]]
-        cats = np.flatnonzero((bitset[:, None] >> np.arange(32, dtype=np.uint32)) & 1)
-        if preprocessor is not None:  # the codes stand for these values of the input
-            cats = preprocessor.named_transformers_["encoder"].categories_[nodes["feature_idx"][node]][cats]
-        values = cats.tolist()  # unsigned NumPy integers wrap at 0 - 1
-        in_range = set(values) <= set(range(MAX_CATEGORY_CODE + 1))
-        thresholds[node] = sum(2.0 ** (value - 1) for value in values) if in_range else np.inf
+        # The codes, or the values themselves in models from scikit-learn < 1.4
+        codes = np.flatnonzero((bitset[:, None] >> np.arange(32, dtype=np.uint32)) & 1)
+        in_range = codes.max(initial=0) <= MAX_CATEGORY_CODE
+        thresholds[node] = np.sum(2.0 ** (codes - 1.0)) if in_range else np.inf
     return np.where(nodes["is_leaf"], -2, features), thresholds
 
 
@@ -138,22 +136,32 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
     if np.any(model.thresholds[categorical] >= 2**MAX_CATEGORY_CODE):
+        if model.model_type == "hist_gradient_boosting":
+            hint = (
+                " A HistGradientBoosting model numbers the categories of a feature 0, 1, 2, ... in sorted order, so"
+                f" this happens for features with more than {MAX_CATEGORY_CODE + 1} categories."
+            )
+        else:
+            hint = (
+                ' You can still use TreeExplainer with feature_perturbation="tree_path_dependent"'
+                " and no background data."
+            )
         raise NotImplementedError(
             f"Categorical splits on category codes above {MAX_CATEGORY_CODE} are not yet supported by shap's own"
-            ' algorithms. You can still use TreeExplainer with feature_perturbation="tree_path_dependent"'
-            " and no background data."
+            f" algorithms.{hint}"
         )
     # The models split on category codes, while shap reads a pandas categorical column's categories.
-    # For XGBoost and LightGBM models, _pandas_categories_to_codes replaces them by the codes.
+    # For XGBoost, LightGBM and HistGradientBoosting models, _pandas_categories_to_codes replaces them by the codes.
     dtypes = X.dtypes if isinstance(X, pd.DataFrame) else getattr(X, "data_dtypes", [])  # X can be a masker
     include_pandas_categorical_column = any(
         isinstance(dtype, pd.CategoricalDtype) and not dtype.categories.equals(pd.RangeIndex(len(dtype.categories)))
         for dtype in dtypes
     )
-    if np.any(categorical) and model.model_type not in ("xgboost", "lightgbm") and include_pandas_categorical_column:
+    supported = ("xgboost", "lightgbm", "hist_gradient_boosting")
+    if np.any(categorical) and model.model_type not in supported and include_pandas_categorical_column:
         raise NotImplementedError(
             "Pandas categorical columns whose categories are not their codes 0, 1, 2, ... are only supported"
-            " for XGBoost and LightGBM models. You can pass the category codes instead."
+            " for XGBoost, LightGBM and HistGradientBoosting models. You can pass the category codes instead."
         )
     # A model built with missing=0 makes XGBoost read a 0 as "no value". It then follows the split's
     # missing branch, while shap's own algorithms would read the 0 as an ordinary value, or as category 0.
@@ -166,12 +174,40 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
         )
 
 
-def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.DataFrame:
+def _pandas_categories_to_codes(model: TreeEnsemble, X: Any) -> Any:
     """Replace the pandas categorical columns of X by the category codes that the model was trained on.
 
-    XGBoost and LightGBM models are supported for now, and X is returned as it is for any other model.
-    A model that was not trained on these categories reads X by its own codes.
+    XGBoost, LightGBM and HistGradientBoosting models are supported for now, and X is returned as it is for any
+    other model. For XGBoost and LightGBM models X is a DataFrame, and a model that was not trained on these
+    categories reads X by its own codes. A HistGradientBoosting model encodes every column that it treats as
+    categorical, whatever its dtype and also in an array, so X can be any input of the model, and an array is
+    returned for it.
     """
+    if model.model_type == "hist_gradient_boosting":
+        # Since scikit-learn 1.4, the model's OrdinalEncoder replaces the values of its categorical columns by
+        # their index in the sorted values seen in training, and any other value by NaN, which then follows
+        # the missing value's branch.
+        hist_gradient_boosting = model.original_model
+        if getattr(hist_gradient_boosting, "_preprocessor", None) is None:
+            return X  # no categorical features, or a model from scikit-learn < 1.4 that splits on the values
+        encoder = hist_gradient_boosting._preprocessor.named_transformers_["encoder"]
+        if scipy.sparse.issparse(X):
+            X = X.toarray()
+        elif isinstance(X, pd.Series):
+            X = X.to_numpy()
+        is_row = np.ndim(X) == 1  # a single sample
+        if not isinstance(X, pd.DataFrame):
+            X = pd.DataFrame(np.atleast_2d(X))
+        encoded_columns = np.flatnonzero(hist_gradient_boosting.is_categorical_).tolist()
+        # The encoder is given the columns under the names that it was trained on, as shap reads them by position
+        names = getattr(encoder, "feature_names_in_", range(len(encoded_columns)))
+        codes = encoder.transform(X.iloc[:, encoded_columns].set_axis(names, axis=1))
+        X = X.copy(deep=False)
+        for i, encoded_column in enumerate(encoded_columns):
+            X.isetitem(encoded_column, codes[:, i])
+        X = X.to_numpy(dtype=model.input_dtype, na_value=np.nan)
+        return X[0] if is_row else X
+
     categorical_columns = [i for i, dtype in enumerate(X.dtypes) if isinstance(dtype, pd.CategoricalDtype)]
     if len(categorical_columns) == 0:
         return X
@@ -439,8 +475,8 @@ class TreeExplainer(Explainer):
             except ValueError:
                 raise ExplainerError(
                     "TreeExplainer could not evaluate the model on the background data, which usually means that it"
-                    " holds values that are not numbers. For XGBoost and LightGBM models, pass a categorical column as"
-                    " a pandas categorical or as its category codes. Otherwise use"
+                    " holds values that are not numbers. For XGBoost, LightGBM and HistGradientBoosting models, pass a"
+                    " categorical column as a pandas categorical or as its category codes. Otherwise use"
                     ' shap.TreeExplainer(model, feature_perturbation="tree_path_dependent") with no background data.'
                 )
             self.data_missing = np.isnan(self.data, dtype=bool)
@@ -452,7 +488,7 @@ class TreeExplainer(Explainer):
         if self.model.model_output == "log_loss":
             self.expected_value = self.__dynamic_expected_value
         elif data is not None:
-            self.expected_value = self.model.predict(self.data).mean(0)  # type: ignore[union-attr]
+            self.expected_value = self.model.predict(self.data, preprocessed=True).mean(0)  # type: ignore[union-attr]
             if hasattr(self.expected_value, "__len__") and len(self.expected_value) == 1:
                 self.expected_value = self.expected_value[0]
         elif hasattr(self.model, "node_sample_weight"):
@@ -469,7 +505,7 @@ class TreeExplainer(Explainer):
 
     def __dynamic_expected_value(self, y: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """This computes the expected value conditioned on the given label value."""
-        return self.model.predict(self.data, np.ones(self.data.shape[0]) * y).mean(0)  # type: ignore[union-attr]
+        return self.model.predict(self.data, np.ones(self.data.shape[0]) * y, preprocessed=True).mean(0)  # type: ignore[union-attr]
 
     def __call__(  # type: ignore
         self,
@@ -884,7 +920,7 @@ class TreeExplainer(Explainer):
 
         out = self._get_shap_output(phi, flat_output)
         if check_additivity and self.model.model_output == "raw":
-            self.assert_additivity(out, self.model.predict(X))  # type: ignore[arg-type]
+            self.assert_additivity(out, self.model.predict(X, preprocessed=True))  # type: ignore[arg-type]
 
         # This statements handles the case of multiple outputs
         # e.g. a multi-class classification problem, multi-target regression problem
@@ -1381,6 +1417,8 @@ class TreeEnsemble:
 
             if self.model_output == "predict":
                 self.model_output = "raw"
+            self.model_type = "hist_gradient_boosting"
+            self.original_model = model
             self.input_dtype = sklearn.ensemble._hist_gradient_boosting.common.X_DTYPE
             self.base_offset = model._baseline_prediction
             self.trees = []
@@ -1405,6 +1443,8 @@ class TreeEnsemble:
             # cf. GH #1028 for implementation notes
             import sklearn
 
+            self.model_type = "hist_gradient_boosting"
+            self.original_model = model
             self.base_offset = model._baseline_prediction
             has_len = hasattr(self.base_offset, "__len__")
             # Note for newer sklearn versions, the base_offset is an array even for binary classification
@@ -1910,7 +1950,7 @@ class TreeEnsemble:
             sure that the output of this method is not modified later on.
 
         """
-        if isinstance(X, pd.DataFrame):
+        if isinstance(X, pd.DataFrame) or self.model_type == "hist_gradient_boosting":
             X = _pandas_categories_to_codes(self, X)
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
@@ -1936,6 +1976,8 @@ class TreeEnsemble:
         y: npt.NDArray[Any] | None = None,
         output: str | None = None,
         tree_limit: int | None = None,
+        *,
+        preprocessed: bool = False,
     ) -> npt.NDArray[Any] | float:
         """A consistent interface to make predictions from this model.
 
@@ -1944,6 +1986,10 @@ class TreeEnsemble:
         tree_limit : None (default) or int
             Limit the number of trees used by the model. By default None means no use the limit of the
             original model, and -1 means no limit.
+
+        preprocessed : bool
+            Whether X is already the output of :meth:`preprocess_data`, which must not be applied twice:
+            a HistGradientBoosting model's category codes are not its input.
 
         """
         if output is None:
@@ -1963,7 +2009,8 @@ class TreeEnsemble:
         if tree_limit is None:
             tree_limit = -1 if self.tree_limit is None else self.tree_limit
 
-        X = self.preprocess_data(X)
+        if not preprocessed:
+            X = self.preprocess_data(X)
         flat_output = False
         if len(X.shape) == 1:
             flat_output = True
