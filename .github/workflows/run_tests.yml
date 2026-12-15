@@ -202,6 +202,8 @@ jobs:
           echo "Shap cache data:"
           ls -la "$SHAP_CACHE_DIR" 2>/dev/null || echo "No shap data"
       - name: Test with pytest
+        env:
+          EAGER_IMPORT: "1"
         # Ensure we avoid adding current working directory to sys.path:
         # - Use "pytest" over "python -m pytest"
         # - Use "append" import mode rather than default "prepend"

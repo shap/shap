@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import scipy
 
-from .. import Cohorts, Explanation
+from .._explanation import Cohorts, Explanation
 from ..utils import format_value, ordinal_str
 from ..utils._exceptions import DimensionError
 from ._labels import labels

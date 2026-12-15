@@ -1,4 +1,5 @@
 import functools
+import os
 import sys
 from pathlib import Path
 
@@ -6,6 +7,9 @@ from pathlib import Path
 # installed shap package (with compiled C extensions) rather than the source tree.
 # If this line is commented out, run pytest via `python -P -m pytest tests` instead.
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+
+# Enable eager importing of lazy submodules during test runs to catch import errors (SPEC 1).
+os.environ.setdefault("EAGER_IMPORT", "1")
 
 try:
     # On MacOS, the newer libomp versions that comes with Homebrew (version >= 12)
