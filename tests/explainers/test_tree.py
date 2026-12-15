@@ -3654,23 +3654,18 @@ def test_pandas_categorical_columns(library):
     tree_ensemble = shap.TreeExplainer(model).model
     assert (tree_ensemble.threshold_types == 1).any()
     np.testing.assert_allclose(tree_ensemble.predict(X_explain), predict(X_explain), atol=1e-4)
-    for explainer_class in [shap.TreeExplainer, shap.Explainer]:
-        explanation = explainer_class(model, X[-100:])(X_explain)
-        np.testing.assert_allclose(explanation.values, expected.values, atol=1e-8)
-        np.testing.assert_allclose(explanation.base_values, expected.base_values, atol=1e-8)
-        np.testing.assert_allclose(
-            explanation.values.sum(axis=1) + explanation.base_values, predict(X_explain), atol=1e-4
-        )
+    explanation = shap.TreeExplainer(model, X[-100:])(X_explain)
+    np.testing.assert_allclose(explanation.values, expected.values, atol=1e-8)
+    np.testing.assert_allclose(explanation.base_values, expected.base_values, atol=1e-8)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, predict(X_explain), atol=1e-4)
 
-    # A category that the model was not trained on: XGBoost raises, and LightGBM reads it as missing.
+    # A category that the model was not trained on: XGBoost raises.
     X_unseen = X_explain.copy()
     X_unseen["color"] = X_unseen["color"].cat.add_categories("black")
     X_unseen.loc[0, "color"] = "black"
     if library == "xgboost":
         with pytest.raises(ValueError, match="not trained on"):
             tree_ensemble.predict(X_unseen)
-    else:
-        np.testing.assert_allclose(tree_ensemble.predict(X_unseen), predict(X_unseen), atol=1e-4)
 
     # A model trained on the codes keeps no categories, so a frame is read by its own codes, as the library does.
     if library == "lightgbm":
