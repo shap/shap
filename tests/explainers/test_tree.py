@@ -3690,7 +3690,7 @@ def test_pandas_categorical_columns(library):
 
 
 def test_pandas_categorical_column_with_non_code_categories_raises():
-    """Only XGBoost and LightGBM models hold the categories of the codes that they split on."""
+    """Pandas categorical columns are supported for XGBoost and LightGBM models for now."""
     lightgbm = pytest.importorskip("lightgbm")
     treelite = pytest.importorskip("treelite", minversion="4.0")
     X = pd.DataFrame({"c": pd.Categorical(np.repeat([10, 20, 30], 20))})

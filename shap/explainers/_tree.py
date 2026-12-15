@@ -143,27 +143,27 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
 def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.DataFrame:
     """Replace the pandas categorical columns of X by the category codes that the model was trained on.
 
-    Only XGBoost and LightGBM models keep these categories, so X is returned as it is for any other
-    model. A model that was not trained on them reads X by its own codes.
+    XGBoost and LightGBM models are supported for now, and X is returned as it is for any other model.
+    A model that was not trained on these categories reads X by its own codes.
     """
-    columns = [i for i, dtype in enumerate(X.dtypes) if isinstance(dtype, pd.CategoricalDtype)]
-    if len(columns) == 0:
+    categorical_columns = [i for i, dtype in enumerate(X.dtypes) if isinstance(dtype, pd.CategoricalDtype)]
+    if len(categorical_columns) == 0:
         return X
-    # The categories of each column, listed in the order of their codes.
-    own_categories = [X.dtypes.iloc[column].categories for column in columns]
+    # The categories of each categorical column of X, listed in the order of their codes.
+    feature_categories = [X.dtypes.iloc[column].categories for column in categorical_columns]
     if model.model_type == "xgboost":
         # A model trained on a DataFrame by XGBoost 3.1 or later has the categories of each categorical
         # feature, and none for a feature that it was trained on as a number.
         mappings = model.category_mappings
         train_categories: list[Any] = []
-        for column, own in zip(columns, own_categories):
-            categories = mappings.get(column, []) if mappings else own
+        for column, X_column_categories in zip(categorical_columns, feature_categories):
+            categories = mappings.get(column, []) if mappings else X_column_categories
             if categories is None:
                 raise ValueError(
                     "XGBoost 3.1 to 3.3 save category labels that are not ASCII wrongly, so the categories of"
                     f" column {X.columns[column]!r} cannot be read. This is fixed in XGBoost 3.4."
                 )
-            unknown = own.difference(categories)
+            unknown = X_column_categories.difference(categories)
             if len(unknown) > 0:  # XGBoost raises for these too
                 raise ValueError(
                     f"Column {X.columns[column]!r} has the category {unknown[0]!r}, which the model was not trained on."
@@ -173,11 +173,11 @@ def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.Data
         # LightGBM saves the categories of the pandas categorical columns, and pairs them by their order.
         train_categories = model.original_model.pandas_categorical
         if train_categories is None:  # the model was not trained on a DataFrame
-            train_categories = own_categories
+            train_categories = feature_categories
     else:
         return X
     X = X.copy(deep=False)
-    for column, categories in zip(columns, train_categories, strict=True):
+    for column, categories in zip(categorical_columns, train_categories, strict=True):
         codes = X.iloc[:, column].cat.set_categories(categories).cat.codes.to_numpy(np.float64)
         codes[codes < 0] = np.nan  # a missing value, or (for LightGBM) a category that the model was not trained on
         X.isetitem(column, codes)
