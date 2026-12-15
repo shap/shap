@@ -1,5 +1,7 @@
 """Visualize the SHAP values with additive force style layouts."""
 
+from __future__ import annotations
+
 import base64
 import json
 import os
@@ -8,10 +10,14 @@ import re
 import string
 import warnings
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import scipy.sparse
+
+if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
 
 try:
     from IPython.display import HTML, display
@@ -42,6 +48,7 @@ def force(
     ordering_keys_time_format=None,
     text_rotation=0,
     contribution_threshold=0.05,
+    ax: plt.Axes | None = None,
 ):
     """Visualize the given SHAP values with an additive force layout.
 
@@ -87,14 +94,27 @@ def force(
         Only applicable when ``matplotlib`` is set to True.
 
     figsize :
-        Figure size of the matplotlib output.
+        Figure size of the matplotlib output. Ignored if ``ax`` is provided.
 
     contribution_threshold : float
         Controls the feature names/values that are displayed on force plot.
         Only features that the magnitude of their shap value is larger than min_perc * (sum of all abs shap values)
         will be displayed.
 
+    ax : matplotlib Axes, optional
+        Axes object to draw the plot onto, otherwise uses the current Axes.
+        Only applicable when ``matplotlib`` is set to True.
+
+    Returns
+    -------
+    BaseVisualizer, matplotlib Axes, or None
+        When ``matplotlib=False``, returns a visualizer object.
+        When ``matplotlib=True``, returns the :external+mpl:class:`~matplotlib.axes.Axes` object with the plot drawn
+        onto it if ``show=False``, or ``None`` if ``show=True``.
+
     """
+    if ax is not None and not matplotlib:
+        raise ValueError("The `ax` argument is only supported when `matplotlib=True`.")
     # support passing an explanation object
     if str(type(base_value)).endswith("Explanation'>"):
         shap_exp = base_value
@@ -201,6 +221,7 @@ def force(
             show=show,
             text_rotation=text_rotation,
             min_perc=contribution_threshold,
+            ax=ax,
         )
 
     else:
@@ -391,6 +412,7 @@ def visualize(
     ordering_keys_time_format=None,
     text_rotation=0,
     min_perc=0.05,
+    ax: plt.Axes | None = None,
 ):
     """Main interface for switching between matplotlib / javascript force plots.
 
@@ -400,6 +422,9 @@ def visualize(
         Contains the data necessary for additive force plots.
 
     """
+    if ax is not None and not matplotlib:
+        raise ValueError("The `ax` argument is only supported when `matplotlib=True`.")
+
     plot_cmap = verify_valid_cmap(plot_cmap)
 
     if isinstance(e, AdditiveExplanation):
@@ -409,6 +434,7 @@ def visualize(
                 show=show,
                 text_rotation=text_rotation,
                 min_perc=min_perc,
+                ax=ax,
             )
         else:
             return AdditiveForceVisualizer(e, plot_cmap=plot_cmap)
@@ -515,10 +541,10 @@ class AdditiveForceVisualizer(BaseVisualizer):
   );
 </script>"""
 
-    def matplotlib(self, figsize, show, text_rotation, min_perc=0.05):
-        fig = draw_additive_plot(self.data, figsize=figsize, show=show, text_rotation=text_rotation, min_perc=min_perc)
-
-        return fig
+    def matplotlib(self, figsize, show, text_rotation, min_perc=0.05, ax=None):
+        return draw_additive_plot(
+            self.data, figsize=figsize, show=show, text_rotation=text_rotation, min_perc=min_perc, ax=ax
+        )
 
     def _repr_html_(self):
         return self.html()

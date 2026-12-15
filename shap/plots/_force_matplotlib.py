@@ -122,7 +122,7 @@ def draw_labels(
         else:
             va_alignment = "baseline"
 
-        text_out_val = plt.text(
+        text_out_val = ax.text(
             start_text - sign * offset_text,
             -0.15,
             text,
@@ -188,7 +188,7 @@ def draw_labels(
     cm = matplotlib.colors.LinearSegmentedColormap.from_list("cm", colors)
 
     _, Z2 = np.meshgrid(np.linspace(0, 10), np.linspace(-10, 10))
-    im = plt.imshow(
+    im = ax.imshow(
         Z2,
         interpolation="quadric",
         cmap=cm,
@@ -281,12 +281,12 @@ def draw_output_element(out_name, out_value, ax):
     font0 = FontProperties()
     font = font0.copy()
     font.set_weight("bold")
-    text_out_val = plt.text(
+    text_out_val = ax.text(
         out_value, 0.25, f"{out_value:.2f}", fontproperties=font, fontsize=14, horizontalalignment="center"
     )
     text_out_val.set_bbox(dict(facecolor="white", edgecolor="white"))
 
-    text_out_val = plt.text(out_value, 0.33, out_name, fontsize=12, alpha=0.5, horizontalalignment="center")
+    text_out_val = ax.text(out_value, 0.33, out_name, fontsize=12, alpha=0.5, horizontalalignment="center")
     text_out_val.set_bbox(dict(facecolor="white", edgecolor="white"))
 
 
@@ -296,18 +296,20 @@ def draw_base_element(base_value, ax):
     line.set_clip_on(False)
     ax.add_line(line)
 
-    text_out_val = plt.text(base_value, 0.33, "base value", fontsize=12, alpha=0.5, horizontalalignment="center")
+    text_out_val = ax.text(base_value, 0.33, "base value", fontsize=12, alpha=0.5, horizontalalignment="center")
     text_out_val.set_bbox(dict(facecolor="white", edgecolor="white"))
 
 
-def draw_higher_lower_element(out_value, offset_text):
-    plt.text(out_value - offset_text, 0.405, "higher", fontsize=13, color="#FF0D57", horizontalalignment="right")
+def draw_higher_lower_element(out_value, offset_text, ax=None):
+    if ax is None:
+        ax = plt.gca()
+    ax.text(out_value - offset_text, 0.405, "higher", fontsize=13, color="#FF0D57", horizontalalignment="right")
 
-    plt.text(out_value + offset_text, 0.405, "lower", fontsize=13, color="#1E88E5", horizontalalignment="left")
+    ax.text(out_value + offset_text, 0.405, "lower", fontsize=13, color="#1E88E5", horizontalalignment="left")
 
-    plt.text(out_value, 0.4, r"$\leftarrow$", fontsize=13, color="#1E88E5", horizontalalignment="center")
+    ax.text(out_value, 0.4, r"$\leftarrow$", fontsize=13, color="#1E88E5", horizontalalignment="center")
 
-    plt.text(out_value, 0.425, r"$\rightarrow$", fontsize=13, color="#FF0D57", horizontalalignment="center")
+    ax.text(out_value, 0.425, r"$\rightarrow$", fontsize=13, color="#FF0D57", horizontalalignment="center")
 
 
 def update_axis_limits(ax, total_pos, pos_features, total_neg, neg_features, base_value, out_value):
@@ -324,15 +326,15 @@ def update_axis_limits(ax, total_pos, pos_features, total_neg, neg_features, bas
         max_x = out_value + padding
     ax.set_xlim(min_x, max_x)
 
-    plt.tick_params(top=True, bottom=False, left=False, right=False, labelleft=False, labeltop=True, labelbottom=False)
-    plt.locator_params(axis="x", nbins=12)
+    ax.tick_params(top=True, bottom=False, left=False, right=False, labelleft=False, labeltop=True, labelbottom=False)
+    ax.locator_params(axis="x", nbins=12)
 
-    for key, spine in zip(plt.gca().spines.keys(), plt.gca().spines.values()):
+    for key, spine in ax.spines.items():
         if key != "top":
             spine.set_visible(False)
 
 
-def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
+def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05, ax: plt.Axes | None = None):
     """Draw additive plot."""
     # Turn off interactive plot
     if show is False:
@@ -347,7 +349,14 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
     offset_text = (np.abs(total_neg) + np.abs(total_pos)) * 0.04
 
     # Define plots
-    fig, ax = plt.subplots(figsize=figsize)
+    if ax is None:
+        ax = plt.gca()
+        fig = plt.gcf()
+        if figsize is not None:
+            fig.set_size_inches(figsize)
+    else:
+        fig = ax.get_figure()  # type: ignore[assignment]
+        assert fig is not None
 
     # Compute axis limit
     update_axis_limits(ax, total_pos, pos_features, total_neg, neg_features, base_value, out_value)
@@ -399,7 +408,7 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
     )
 
     # higher lower legend
-    draw_higher_lower_element(out_value, offset_text)
+    draw_higher_lower_element(out_value, offset_text, ax)
 
     # Add label for base value
     draw_base_element(base_value, ax)
@@ -410,11 +419,11 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
 
     # Scale axis
     if data["link"] == "logit":
-        plt.xscale("logit")
+        ax.set_xscale("logit")
         ax.xaxis.set_major_formatter(matplotlib.ticker.ScalarFormatter())
         ax.ticklabel_format(style="plain")
 
     if show:
         plt.show()
     else:
-        return plt.gcf()
+        return ax

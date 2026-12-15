@@ -150,3 +150,71 @@ def test_flipud_reverses_clust_order():
         f"Higher-prediction sample should come first (lower simIndex), "
         f"got simIndex_high={sim_high}, simIndex_low={sim_low}"
     )
+
+
+def test_force_matplotlib_ax_subplot():
+    """Passing a custom ax with matplotlib=True draws onto that subplot, returns it, and preserves figsize."""
+    rs = np.random.RandomState(0)
+    base = 0.5
+    contribution = rs.randn(5)
+    names = [f"f{i}" for i in range(5)]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 4))
+    size_before = tuple(fig.get_size_inches())
+
+    ret = shap.plots.force(base, contribution, names, matplotlib=True, show=False, ax=ax1)
+
+    assert ret is ax1
+    assert tuple(fig.get_size_inches()) == size_before
+    assert ax1.patches and ax1.texts and ax1.images
+    assert not ax2.lines and not ax2.patches and not ax2.collections and not ax2.texts and not ax2.images
+    plt.close("all")
+
+
+def test_force_matplotlib_ax_logit_link():
+    """Force plot with link='logit' applies logit scale on the supplied axes only."""
+    rs = np.random.RandomState(1)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 4))
+
+    ret = shap.plots.force(
+        0.1,
+        rs.randn(4) * 0.2,
+        [f"f{i}" for i in range(4)],
+        link="logit",
+        matplotlib=True,
+        show=False,
+        ax=ax1,
+    )
+
+    assert ret is ax1
+    assert ax1.get_xscale() == "logit"
+    assert ax2.get_xscale() == "linear"
+    plt.close("all")
+
+
+def test_force_matplotlib_default_ax_returns_axes():
+    """With ax=None and show=False, force(matplotlib=True) draws on current axes and returns it."""
+    rs = np.random.RandomState(0)
+    fig = plt.figure()
+    ax = fig.gca()
+
+    ret = shap.plots.force(
+        0.5,
+        rs.randn(5),
+        [f"f{i}" for i in range(5)],
+        matplotlib=True,
+        figsize=(16, 3),
+        show=False,
+    )
+
+    assert ret is ax
+    assert tuple(fig.get_size_inches()) == pytest.approx((16, 3))
+    plt.close("all")
+
+
+def test_force_ax_without_matplotlib_raises():
+    """Passing ax when matplotlib=False raises a clear ValueError."""
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match="only supported when `matplotlib=True`"):
+        shap.plots.force(0.5, np.array([0.1, -0.2]), ["a", "b"], matplotlib=False, ax=ax)
+    plt.close("all")
