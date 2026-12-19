@@ -112,9 +112,7 @@ def _hist_gradient_boosting_splits(model: Any, predictor: Any) -> tuple[npt.NDAr
     """Return the features and thresholds of a HistGradientBoosting tree in terms of the model's input columns.
 
     Its categorical splits send the categories in their set left, as LightGBM's do, so they are encoded as the
-    LightGBM loader does. Since scikit-learn 1.4, a model with categorical features moves their columns to the
-    front and replaces their values by codes 0, 1, 2, ...: the features are mapped back to the input columns,
-    and the sets keep these codes, which _pandas_categories_to_codes gives the data too.
+    LightGBM loader does. Since scikit-learn 1.4, the sets hold the codes of _hist_gradient_boosting_codes.
     """
     nodes = predictor.nodes
     features = nodes["feature_idx"].astype(np.int32)  # uint32 before scikit-learn 1.3
@@ -132,26 +130,33 @@ def _hist_gradient_boosting_splits(model: Any, predictor: Any) -> tuple[npt.NDAr
     return np.where(nodes["is_leaf"], -2, features), thresholds
 
 
+def _hist_gradient_boosting_codes(model: Any, X: Any) -> Any:
+    """Replace the values of the categorical columns of X by the codes that a HistGradientBoosting model reads.
+
+    Since scikit-learn 1.4, the model saves the sorted values seen in training for each categorical column,
+    whatever its dtype, and its trees split on their positions in these lists. Any other value is missing.
+    """
+    if getattr(model, "_preprocessor", None) is None:
+        return X  # no categorical features, or a model from scikit-learn < 1.4 that splits on the values
+    rows = X.copy(deep=False) if isinstance(X, pd.DataFrame) else pd.DataFrame(np.atleast_2d(X))
+    saved = model._preprocessor.named_transformers_["encoder"].categories_
+    for column, categories in zip(np.flatnonzero(model.is_categorical_), saved):
+        codes = pd.Index(categories[~pd.isna(categories)]).get_indexer(rows.iloc[:, column])
+        rows.isetitem(column, np.where(codes < 0, np.nan, codes))
+    return rows.iloc[0] if np.ndim(X) == 1 else rows
+
+
 def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
     if np.any(model.thresholds[categorical] >= 2**MAX_CATEGORY_CODE):
-        if model.model_type == "hist_gradient_boosting":
-            hint = (
-                " A HistGradientBoosting model numbers the categories of a feature 0, 1, 2, ... in sorted order, so"
-                f" this happens for features with more than {MAX_CATEGORY_CODE + 1} categories."
-            )
-        else:
-            hint = (
-                ' You can still use TreeExplainer with feature_perturbation="tree_path_dependent"'
-                " and no background data."
-            )
         raise NotImplementedError(
             f"Categorical splits on category codes above {MAX_CATEGORY_CODE} are not yet supported by shap's own"
-            f" algorithms.{hint}"
+            ' algorithms. You can still use TreeExplainer with feature_perturbation="tree_path_dependent"'
+            " and no background data."
         )
     # The models split on category codes, while shap reads a pandas categorical column's categories.
-    # For XGBoost, LightGBM and HistGradientBoosting models, _pandas_categories_to_codes replaces them by the codes.
+    # _pandas_categories_to_codes (XGBoost and LightGBM) and _hist_gradient_boosting_codes replace them by the codes.
     dtypes = X.dtypes if isinstance(X, pd.DataFrame) else getattr(X, "data_dtypes", [])  # X can be a masker
     include_pandas_categorical_column = any(
         isinstance(dtype, pd.CategoricalDtype) and not dtype.categories.equals(pd.RangeIndex(len(dtype.categories)))
@@ -174,40 +179,12 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
         )
 
 
-def _pandas_categories_to_codes(model: TreeEnsemble, X: Any) -> Any:
+def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.DataFrame:
     """Replace the pandas categorical columns of X by the category codes that the model was trained on.
 
-    XGBoost, LightGBM and HistGradientBoosting models are supported for now, and X is returned as it is for any
-    other model. For XGBoost and LightGBM models X is a DataFrame, and a model that was not trained on these
-    categories reads X by its own codes. A HistGradientBoosting model encodes every column that it treats as
-    categorical, whatever its dtype and also in an array, so X can be any input of the model, and an array is
-    returned for it.
+    XGBoost and LightGBM models are supported for now, and X is returned as it is for any other model.
+    A model that was not trained on these categories reads X by its own codes.
     """
-    if model.model_type == "hist_gradient_boosting":
-        # Since scikit-learn 1.4, the model's OrdinalEncoder replaces the values of its categorical columns by
-        # their index in the sorted values seen in training, and any other value by NaN, which then follows
-        # the missing value's branch.
-        hist_gradient_boosting = model.original_model
-        if getattr(hist_gradient_boosting, "_preprocessor", None) is None:
-            return X  # no categorical features, or a model from scikit-learn < 1.4 that splits on the values
-        encoder = hist_gradient_boosting._preprocessor.named_transformers_["encoder"]
-        if scipy.sparse.issparse(X):
-            X = X.toarray()
-        elif isinstance(X, pd.Series):
-            X = X.to_numpy()
-        is_row = np.ndim(X) == 1  # a single sample
-        if not isinstance(X, pd.DataFrame):
-            X = pd.DataFrame(np.atleast_2d(X))
-        encoded_columns = np.flatnonzero(hist_gradient_boosting.is_categorical_).tolist()
-        # The encoder is given the columns under the names that it was trained on, as shap reads them by position
-        names = getattr(encoder, "feature_names_in_", range(len(encoded_columns)))
-        codes = encoder.transform(X.iloc[:, encoded_columns].set_axis(names, axis=1))
-        X = X.copy(deep=False)
-        for i, encoded_column in enumerate(encoded_columns):
-            X.isetitem(encoded_column, codes[:, i])
-        X = X.to_numpy(dtype=model.input_dtype, na_value=np.nan)
-        return X[0] if is_row else X
-
     categorical_columns = [i for i, dtype in enumerate(X.dtypes) if isinstance(dtype, pd.CategoricalDtype)]
     if len(categorical_columns) == 0:
         return X
@@ -475,8 +452,8 @@ class TreeExplainer(Explainer):
             except ValueError:
                 raise ExplainerError(
                     "TreeExplainer could not evaluate the model on the background data, which usually means that it"
-                    " holds values that are not numbers. For XGBoost, LightGBM and HistGradientBoosting models, pass a"
-                    " categorical column as a pandas categorical or as its category codes. Otherwise use"
+                    " holds values that are not numbers. For XGBoost and LightGBM models, pass a categorical column as"
+                    " a pandas categorical or as its category codes. Otherwise use"
                     ' shap.TreeExplainer(model, feature_perturbation="tree_path_dependent") with no background data.'
                 )
             self.data_missing = np.isnan(self.data, dtype=bool)
@@ -1950,7 +1927,9 @@ class TreeEnsemble:
             sure that the output of this method is not modified later on.
 
         """
-        if isinstance(X, pd.DataFrame) or self.model_type == "hist_gradient_boosting":
+        if self.model_type == "hist_gradient_boosting":
+            X = _hist_gradient_boosting_codes(self.original_model, X)
+        elif isinstance(X, pd.DataFrame):
             X = _pandas_categories_to_codes(self, X)
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
