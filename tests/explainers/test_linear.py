@@ -291,3 +291,52 @@ def test_linear_explainer_warns_singular_covariance():
     assert len(user_warnings) == 1, (
         f"Expected a UserWarning about singular covariance matrix but got: {[str(x.message) for x in w]}"
     )
+
+
+def test_single_feature_correlation_dependent(random_seed):
+    """Correlation-dependent LinearExplainer should work for single-feature models."""
+    rs = np.random.RandomState(random_seed)
+    X = rs.normal(1, 10, size=(100, 1))
+    y = 2 * X[:, 0] + 1 + rs.normal(scale=0.1, size=100)
+
+    model = Ridge(0.1).fit(X, y)
+
+    explainer = shap.LinearExplainer(model, maskers.Impute(X), nsamples=50)
+    shap_values = explainer.shap_values(X)
+    assert shap_values.shape == (100, 1)
+    assert np.abs(explainer.expected_value - model.predict(X).mean()) < 1e-6
+    assert np.max(np.abs(explainer.expected_value + shap_values.sum(1) - model.predict(X))) < 1e-6
+
+    explanation = explainer(X[:5])
+    assert isinstance(explanation, shap.Explanation)
+    assert explanation.values.shape == (5, 1)
+    np.testing.assert_allclose(explanation.values, shap_values[:5], atol=1e-6)
+
+    # Also handle 0-D scalar covariance (e.g. direct output of np.cov(X, rowvar=False))
+    explainer_dict = shap.LinearExplainer(
+        model,
+        maskers.Impute({"mean": X.mean(0), "cov": np.cov(X, rowvar=False)}),
+        nsamples=50,
+    )
+    np.testing.assert_allclose(explainer_dict.shap_values(X[:5]), shap_values[:5], atol=1e-6)
+
+
+def test_correlation_dependent_1d_input(random_seed):
+    """Correlation-dependent LinearExplainer.shap_values should accept 1D inputs and Series."""
+    import pandas as pd
+
+    rs = np.random.RandomState(random_seed)
+    X = rs.normal(size=(50, 4))
+    y = X @ np.array([1.0, 2.0, -1.0, 0.5]) + 1.0
+    model = Ridge(0.1).fit(X, y)
+
+    explainer = shap.LinearExplainer(model, maskers.Impute(X), nsamples=50)
+    sv_2d = explainer.shap_values(X[:1])
+    sv_1d = explainer.shap_values(X[0])
+    sv_series = explainer.shap_values(pd.Series(X[0], index=["a", "b", "c", "d"]))
+
+    assert sv_1d.shape == (4,)
+    assert sv_series.shape == (4,)
+    np.testing.assert_allclose(sv_1d, sv_2d[0], atol=1e-6)
+    np.testing.assert_allclose(sv_series, sv_2d[0], atol=1e-6)
+    assert np.abs(explainer.expected_value + sv_1d.sum() - model.predict(X[:1])[0]) < 1e-6
