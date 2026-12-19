@@ -697,11 +697,9 @@ def dependence_legacy(
 
     xd = display_features[oinds, ind]
     s = shap_values[oinds, ind]
-    if isinstance(xd[0], str):
-        name_map = {}
-        for i in range(len(xv)):
-            name_map[xd[i]] = xv[i]
-        xnames = list(name_map.keys())
+    name_map = {
+        label: value for label, value in zip(xd, xv, strict=True) if isinstance(label, str) and not np.isnan(value)
+    }
 
     # allow a single feature name to be passed alone
     if isinstance(feature_names, str):
@@ -850,9 +848,9 @@ def dependence_legacy(
     ax.tick_params(color=axis_color, labelcolor=axis_color, labelsize=11)
     for spine in ax.spines.values():
         spine.set_edgecolor(axis_color)
-    if isinstance(xd[0], str):
-        ax.set_xticks([name_map[n] for n in xnames])
-        ax.set_xticklabels(xnames, fontdict=dict(rotation="vertical", fontsize=11))
+    if name_map:
+        ax.set_xticks(list(name_map.values()))
+        ax.set_xticklabels(list(name_map), fontdict=dict(rotation="vertical", fontsize=11))
     if show:
         with warnings.catch_warnings():  # ignore expected matplotlib warnings
             warnings.simplefilter("ignore", RuntimeWarning)
