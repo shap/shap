@@ -3693,7 +3693,7 @@ def test_hist_gradient_boosting_more_than_53_categories_raise():
     y = rng.normal(size=60)[X["c"].cat.codes]
     model = sklearn.ensemble.HistGradientBoostingRegressor(max_iter=5, categorical_features="from_dtype").fit(X, y)
 
-    with pytest.raises(NotImplementedError, match="more than 53 categories"):
+    with pytest.raises(NotImplementedError, match="category codes above 52"):
         shap.TreeExplainer(model, X[:20])
 
 
