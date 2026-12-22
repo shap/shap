@@ -197,11 +197,10 @@ def bar(
             ):
                 # values, partition_tree, orig_inds = merge_nodes(values, partition_tree, orig_inds)
                 partition_tree, ind1, ind2 = merge_nodes(np.abs(values).mean(0), partition_tree)
-                for _ in range(len(values)):
-                    values[:, ind1] += values[:, ind2]
-                    values = np.delete(values, ind2, 1)
-                    orig_inds[ind1] += orig_inds[ind2]
-                    del orig_inds[ind2]
+                values[:, ind1] += values[:, ind2]
+                values = np.delete(values, ind2, 1)
+                orig_inds[ind1] += orig_inds[ind2]
+                del orig_inds[ind2]
             else:
                 break
         else:
@@ -233,8 +232,9 @@ def bar(
     # build our y-tick labels
     yticklabels = []
     for i in feature_inds:
-        if features is not None and show_data:
-            yticklabels.append(format_value(features[i], "%0.03f") + " = " + feature_names[i])
+        # merged features have no single data value to show
+        if features is not None and show_data and len(orig_inds[i]) == 1:
+            yticklabels.append(format_value(features[orig_inds[i][0]], "%0.03f") + " = " + feature_names[i])
         else:
             yticklabels.append(feature_names[i])
     if num_features < len(values[0]):
