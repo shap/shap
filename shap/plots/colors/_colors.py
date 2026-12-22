@@ -23,6 +23,7 @@ gray_lch = [55.0, 0.0, 0.0]
 blue_rgb = lch2rgb(blue_lch)
 red_rgb = lch2rgb(red_lch)
 gray_rgb = lch2rgb(gray_lch)
+gray_rgba = (float(gray_rgb[0]), float(gray_rgb[1]), float(gray_rgb[2]), 1.0)
 white_rgb = np.array([1.0, 1.0, 1.0])
 
 light_blue_rgb = np.array([127.0, 196, 252]) / 255
@@ -48,9 +49,9 @@ for pos, l, c, h in zip(np.linspace(0, 1, nsteps), l_vals, c_vals, h_vals):  # n
 red_blue = LinearSegmentedColormap(
     "red_blue", {"red": reds, "green": greens, "blue": blues, "alpha": alphas}
 ).with_extremes(
-    bad=(*gray_rgb, 1.0),
-    over=(*gray_rgb, 1.0),
-    under=(*gray_rgb, 1.0),  # "under" is incorrectly used instead of "bad" in the scatter plot
+    bad=gray_rgba,
+    over=gray_rgba,
+    under=gray_rgba,  # "under" is incorrectly used instead of "bad" in the scatter plot
 )
 
 red_blue_no_bounds = LinearSegmentedColormap(
