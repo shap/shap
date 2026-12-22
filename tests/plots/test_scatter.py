@@ -39,9 +39,17 @@ def test_scatter_multiple_cols_overlay(explainer):
             ([1, 4, 6], [2, 1, 0]),
         ],
     }
-    shap.plots.scatter(shap_values, overlay=overlay, show=False)
+    with pytest.warns(FutureWarning, match="`overlay` parameter is deprecated"):
+        shap.plots.scatter(shap_values, overlay=overlay, show=False)
     plt.tight_layout()
     return plt.gcf()
+
+
+def test_scatter_single_col_overlay_deprecated(explainer):
+    explanation = explainer(explainer.data)
+    overlay = {"foo": [([20, 40, 70], [0, 1, 2])]}
+    with pytest.warns(FutureWarning, match="`overlay` parameter is deprecated"):
+        shap.plots.scatter(explanation[:, "Age"], overlay=overlay, show=False)
 
 
 @pytest.mark.mpl_image_compare

@@ -105,6 +105,10 @@ def scatter(
         The dictionary maps a curve name to a list of (xvalues, yvalues) pairs, where
         there is one pair for each feature to be plotted.
 
+        Deprecated: ``overlay`` will be removed in a future release. Instead, pass
+        ``show=False`` and draw the curves directly onto the matplotlib Axes. When plotting
+        multiple features, the Axes for feature ``i`` is ``plt.gcf().axes[i]``.
+
     ax : matplotlib Axes, optional
         Optionally specify an existing :external+mpl:class:`matplotlib.axes.Axes` object, into which
         the plot will be placed.
@@ -130,6 +134,14 @@ def scatter(
     """
     if not isinstance(shap_values, Explanation):
         raise TypeError("The shap_values parameter must be a shap.Explanation object!")
+
+    if overlay is not None:
+        warnings.warn(
+            "The `overlay` parameter is deprecated and will be removed in a future release. "
+            "Pass `show=False` and draw additional curves directly onto the matplotlib Axes instead.",
+            FutureWarning,
+            stacklevel=2,
+        )
 
     # see if we are plotting multiple columns
     if not isinstance(shap_values.feature_names, str) and len(shap_values.feature_names) > 0:
