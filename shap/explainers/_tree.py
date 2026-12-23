@@ -331,6 +331,11 @@ class TreeExplainer(Explainer):
             self.model = model
         else:
             self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
+        # Route the background in the model's input dtype, as X is in _validate_inputs. sklearn
+        # compares float32(x) <= threshold, so a float64 background can take a different branch
+        # than the model does when a value lies within float32 rounding of a threshold.
+        if self.data is not None and self.data.dtype.kind in "biuf" and self.data.dtype != self.model.input_dtype:
+            self.data = self.data.astype(self.model.input_dtype)
         self.model_output = model_output
         if self.data is not None and self.model.trees is not None:
             _categorical_or_custom_missing_value_unsupported(self.model, masker)
@@ -577,7 +582,6 @@ class TreeExplainer(Explainer):
         tree_limit: int,
         approximate: bool,
         check_additivity: bool,
-        from_call: bool,
     ) -> npt.NDArray[Any] | None:
         # shortcut using the C++ version of Tree SHAP in XGBoost, LightGBM, and CatBoost
         model_output_vals = None
@@ -608,15 +612,11 @@ class TreeExplainer(Explainer):
         elif self.model.model_type == "lightgbm":
             assert not approximate, "approximate=True is not supported for LightGBM models!"
             phi = self.model.original_model.predict(X, num_iteration=tree_limit, pred_contrib=True)
-            # Note: the data must be joined on the last axis
-            if (
-                "objective" in self.model.original_model.params
-                and self.model.original_model.params["objective"] == "binary"
-            ):
-                if not from_call:
-                    warnings.warn(
-                        "LightGBM binary classifier with TreeExplainer shap values output has changed to a list of ndarray"
-                    )
+            # For sparse input LightGBM returns a sparse matrix, or one per class for multiclass models
+            if isinstance(phi, list):
+                phi = scipy.sparse.hstack(phi)
+            if scipy.sparse.issparse(phi):
+                phi = phi.toarray()
             if phi.shape[1] != X.shape[1] + 1:
                 try:
                     phi = phi.reshape(X.shape[0], phi.shape[1] // (X.shape[1] + 1), X.shape[1] + 1)
@@ -746,7 +746,7 @@ class TreeExplainer(Explainer):
             and self.data is None
         ):
             phi = self._short_circuit_tree_path_dependent_to_external_shap_calculation(
-                X, tree_limit, approximate, check_additivity, from_call
+                X, tree_limit, approximate, check_additivity
             )
             if phi is not None:
                 return phi
