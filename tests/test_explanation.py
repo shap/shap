@@ -127,6 +127,27 @@ def test_feature_names_slicing_for_square_arrays(random_seed, N):
     assert column_e.feature_names == "e"
 
 
+def test_grouping_features_keeps_display_data_aligned_with_the_new_columns():
+    """Grouped features get display data in their own column, for 1D and 2D explanations."""
+    feature_map = {"a": "ab", "b": "ab"}
+    exp = shap.Explanation(
+        values=np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
+        base_values=np.array([0.5, 0.5]),
+        data=np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]),
+        display_data=np.array([["x1", "z1", "y1"], ["x2", "z2", "y2"]]),
+        feature_names=["a", "c", "b"],
+    )
+    grouped = exp.sum(axis=1, grouping=feature_map)
+    assert grouped.feature_names == ["ab", "c"]
+    np.testing.assert_array_equal(grouped.values, [[4.0, 2.0], [10.0, 5.0]])
+    # "c" keeps its own label; the merged "ab" shows its summed data
+    assert grouped.display_data.tolist() == [[4.0, "z1"], [10.0, "z2"]]
+
+    grouped_row = exp[0].sum(grouping=feature_map)
+    np.testing.assert_array_equal(grouped_row.values, [4.0, 2.0])
+    assert grouped_row.display_data.tolist() == [4.0, "z1"]
+
+
 def test_populating_op_history():
     """Tests whether the Explanation.op_history attribute is populated properly after operations have been applied."""
     values = np.arange(-18, 17).reshape(7, 5)

@@ -748,6 +748,7 @@ def group_features(shap_values: Explanation, feature_map: dict[str, str]) -> Exp
     found = {}
     i = 0
     rank1 = len(shap_values.shape) == 1
+    display_cols = []
     for name in curr_names:
         new_name = feature_map.get(name, name)
         if new_name in found:
@@ -764,6 +765,11 @@ def group_features(shap_values: Explanation, feature_map: dict[str, str]) -> Exp
         else:
             sv_new.values[:, i] = shap_values.values[:, old_inds].sum(1)
             sv_new.data[:, i] = shap_values.data[:, old_inds].sum(1)
+        if shap_values.display_data is not None:
+            # a merged group has no single display value, so show its summed data
+            source = shap_values.display_data if len(old_inds) == 1 else sv_new.data
+            col = old_inds[0] if len(old_inds) == 1 else i
+            display_cols.append(source[col] if rank1 else source[:, col])
         sv_new.feature_names[i] = new_name
         i += 1
 
@@ -771,9 +777,7 @@ def group_features(shap_values: Explanation, feature_map: dict[str, str]) -> Exp
         sv_new.values[:i] if rank1 else sv_new.values[:, :i],
         base_values=sv_new.base_values,
         data=sv_new.data[:i] if rank1 else sv_new.data[:, :i],
-        display_data=None
-        if sv_new.display_data is None
-        else (sv_new.display_data[:, :i] if rank1 else sv_new.display_data[:, :i]),
+        display_data=None if shap_values.display_data is None else _stack_display_columns(display_cols, rank1),
         instance_names=None,
         feature_names=None if sv_new.feature_names is None else sv_new.feature_names[:i],
         output_names=None,
@@ -785,6 +789,17 @@ def group_features(shap_values: Explanation, feature_map: dict[str, str]) -> Exp
         hierarchical_values=None,
         clustering=None,
     )
+
+
+def _stack_display_columns(cols: list[Any], rank1: bool) -> npt.NDArray[Any]:
+    """Stack display columns as objects, so text labels and summed numbers can share an array."""
+    out = np.empty(len(cols) if rank1 else (len(cols[0]), len(cols)), dtype=object)
+    for j, col in enumerate(cols):
+        if rank1:
+            out[j] = col
+        else:
+            out[:, j] = col
+    return out
 
 
 def compute_output_dims(values, base_values, data, output_names) -> tuple[int, ...]:
