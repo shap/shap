@@ -490,7 +490,8 @@ class Explanation(metaclass=MetaExplanation):
         return self._apply_binary_operator(other, operator.sub, "__sub__")
 
     def __rsub__(self, other: Explanation | npt.NDArray[Any] | float | int) -> Explanation:  # type: ignore[misc]
-        return self._apply_binary_operator(other, operator.sub, "__sub__")
+        # other - self: the operands are passed to binary_op as (self, other)
+        return self._apply_binary_operator(other, lambda x, y: y - x, "__rsub__")
 
     def __mul__(self, other: Explanation | npt.NDArray[Any] | float | int) -> Explanation:
         return self._apply_binary_operator(other, operator.mul, "__mul__")
