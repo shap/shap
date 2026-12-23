@@ -392,9 +392,23 @@ class TreeExplainer(Explainer):
         if self.model.model_output == "probability_doubled" and self.expected_value is not None:
             self.expected_value = [1 - self.expected_value, self.expected_value]
 
-    def __dynamic_expected_value(self, y: npt.NDArray[Any]) -> npt.NDArray[Any]:
+    def __dynamic_expected_value(self, y: npt.NDArray[Any] | pd.Series | float) -> npt.NDArray[Any] | float:
         """This computes the expected value conditioned on the given label value."""
-        return self.model.predict(self.data, np.ones(self.data.shape[0]) * y).mean(0)  # type: ignore[union-attr]
+        assert self.data is not None
+        y_arr = np.asarray(y)
+        if y_arr.ndim == 0:
+            return np.mean(
+                self.model.predict(self.data, np.full(self.data.shape[0], y_arr, dtype=np.float64)),
+                axis=0,
+            )
+        unique_y, inverse = np.unique(y_arr.ravel(), return_inverse=True)
+        unique_ev = np.array(
+            [
+                np.mean(self.model.predict(self.data, np.full(self.data.shape[0], yi, dtype=np.float64)), axis=0)
+                for yi in unique_y
+            ]
+        )
+        return unique_ev[inverse]
 
     def __call__(  # type: ignore
         self,
@@ -455,7 +469,11 @@ class TreeExplainer(Explainer):
             v = self.shap_interaction_values(X)
 
         # the Explanation object expects an `expected_value` for each row
-        if hasattr(self.expected_value, "__len__") and len(self.expected_value) > 1:
+        if callable(self.expected_value):
+            ev_tiled = self.expected_value(y)
+            if (self.model.num_outputs == 1 and v.ndim == 1) or (self.model.num_outputs > 1 and v.ndim == 2):
+                ev_tiled = ev_tiled[0]
+        elif hasattr(self.expected_value, "__len__") and len(self.expected_value) > 1:
             # `expected_value` is a list / array of numbers, length k, e.g. for multi-output scenarios
             # we repeat it N times along the first axis, so ev_tiled.shape == (N, k)
             if isinstance(v, list):
@@ -1099,6 +1117,9 @@ class TreeEnsemble:
         # we use names like keras
         objective_name_map = {
             "mse": "squared_error",
+            "squared_error": "squared_error",
+            "ls": "squared_error",
+            "least_squares": "squared_error",
             "variance": "squared_error",
             "friedman_mse": "squared_error",
             "reg:linear": "squared_error",
@@ -1106,8 +1127,14 @@ class TreeEnsemble:
             "regression": "squared_error",
             "regression_l2": "squared_error",
             "mae": "absolute_error",
+            "absolute_error": "absolute_error",
+            "lad": "absolute_error",
+            "least_absolute_deviation": "absolute_error",
             "gini": "binary_crossentropy",
             "entropy": "binary_crossentropy",
+            "log_loss": "binary_crossentropy",
+            "deviance": "binary_crossentropy",
+            "binary_crossentropy": "binary_crossentropy",
             "reg:logistic": "binary_crossentropy",
             "binary:logistic": "binary_crossentropy",
             "binary_logloss": "binary_crossentropy",
@@ -1292,7 +1319,7 @@ class TreeEnsemble:
                 )
                 for e in model.estimators_[:, 0]
             ]
-            self.objective = objective_name_map.get(model.criterion, None)
+            self.objective = objective_name_map.get(model.loss, None)
             self.tree_output = "raw_value"
         elif safe_isinstance(model, ["sklearn.ensemble.HistGradientBoostingRegressor"]):
             # cf. GH #1028 for implementation notes
@@ -1403,7 +1430,7 @@ class TreeEnsemble:
                 )
                 for e in model.estimators_[:, 0]
             ]
-            self.objective = objective_name_map.get(model.criterion, None)
+            self.objective = objective_name_map.get(model.loss, None)
         elif "pyspark.ml" in str(type(model)):
             assert_import("pyspark")
             self.model_type = "pyspark"
@@ -1786,7 +1813,14 @@ class TreeEnsemble:
             if self.objective == "squared_error":
                 transform = "squared_loss"
             elif self.objective == "binary_crossentropy":
-                transform = "logistic_nlogloss"
+                if self.tree_output == "log_odds":
+                    transform = "logistic_nlogloss"
+                else:
+                    emsg = (
+                        f'model_output = "log_loss" is not yet supported when model.objective = "{self.objective}" '
+                        f'and model.tree_output = "{self.tree_output}"!'
+                    )
+                    raise NotImplementedError(emsg)
             else:
                 emsg = f'model_output = "log_loss" is not yet supported when model.objective = "{self.objective}"!'
                 raise NotImplementedError(emsg)
