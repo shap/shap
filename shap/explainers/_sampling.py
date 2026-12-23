@@ -46,7 +46,9 @@ class SamplingExplainer(KernelExplainer):
         integer value must be at least ``2 * num_varying_features`` (each
         varying feature needs at least one pair of samples); smaller or
         non-integer values raise ``ValueError``. ``"auto"`` uses
-        ``1000 * num_varying_features``.
+        ``1000 * num_varying_features``. The ``__call__`` default
+        (``nsamples=None``) uses ``max(2000, 2 * num_varying_features)`` so
+        it always satisfies the minimum.
 
     """
 
@@ -70,7 +72,7 @@ class SamplingExplainer(KernelExplainer):
         self,
         X: npt.NDArray[Any] | pd.DataFrame,
         y: Any = None,
-        nsamples: int = 2000,
+        nsamples: int | None = None,
     ) -> Explanation:
         if isinstance(X, pd.DataFrame):
             feature_names = list(X.columns)
@@ -134,7 +136,11 @@ class SamplingExplainer(KernelExplainer):
         else:
             # pick a reasonable number of samples if the user didn't specify how many they wanted
             self.nsamples = kwargs.get("nsamples", "auto")
-            if self.nsamples == "auto":
+            if self.nsamples is None:
+                # __call__ default budget: keep the historical 2000, but
+                # never below the 2-per-varying-feature minimum below.
+                self.nsamples = max(2000, 2 * self.M)
+            elif isinstance(self.nsamples, str) and self.nsamples == "auto":
                 self.nsamples = 1000 * self.M
 
             # Each varying feature needs at least 2 samples (one pair) in
