@@ -64,6 +64,32 @@ def test_explanation_hstack(random_seed):
     assert new_exp.values.shape == (20, 12)
 
 
+def test_explanation_hstack_stacks_data_and_feature_names():
+    """`hstack` stacks the data and feature names with the values, so the columns stay aligned."""
+    base_vals = np.full(2, 0.5)
+    exp1 = shap.Explanation(
+        values=np.array([[1.0, 2.0], [3.0, 4.0]]),
+        base_values=base_vals,
+        data=np.array([[10.0, 20.0], [30.0, 40.0]]),
+        feature_names=["a", "b"],
+    )
+    exp2 = shap.Explanation(
+        values=np.array([[5.0], [6.0]]),
+        base_values=base_vals,
+        data=np.array([[50.0], [60.0]]),
+        feature_names=["c"],
+    )
+    new_exp = exp1.hstack(exp2)
+
+    assert new_exp.feature_names == ["a", "b", "c"]
+    np.testing.assert_array_equal(new_exp.data, [[10.0, 20.0, 50.0], [30.0, 40.0, 60.0]])
+    np.testing.assert_array_equal(new_exp[:, "c"].values, [5.0, 6.0])
+    np.testing.assert_array_equal(new_exp[:, "c"].data, [50.0, 60.0])
+
+    # data that only one explanation has cannot be aligned with the stacked values
+    assert exp1.hstack(shap.Explanation(values=np.ones((2, 1)), base_values=base_vals)).data is None
+
+
 def test_explanation_hstack_errors(random_seed):
     """Checks that `hstack` throws errors on invalid input."""
     # generate 2 Explanation objects for stacking

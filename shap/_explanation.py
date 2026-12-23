@@ -673,21 +673,27 @@ class Explanation(metaclass=MetaExplanation):
         if not np.allclose(self.base_values, other.base_values, atol=1e-6):
             raise ValueError("Can't hstack explanations with different base values!")
 
+        def stack(a, b):
+            # a column-wise field can only be kept if both explanations have it
+            return None if a is None or b is None else np.hstack([a, b])
+
         new_exp = Explanation(
             values=np.hstack([self.values, other.values]),
             base_values=self.base_values,
-            data=self.data,
-            display_data=self.display_data,
+            data=stack(self.data, other.data),
+            display_data=stack(self.display_data, other.display_data),
             instance_names=self.instance_names,
-            feature_names=self.feature_names,
+            feature_names=None
+            if self.feature_names is None or other.feature_names is None
+            else list(self.feature_names) + list(other.feature_names),
             output_names=self.output_names,
             output_indexes=self.output_indexes,
-            lower_bounds=self.lower_bounds,
-            upper_bounds=self.upper_bounds,
-            error_std=self.error_std,
-            main_effects=self.main_effects,
-            hierarchical_values=self.hierarchical_values,
-            clustering=self.clustering,
+            lower_bounds=stack(self.lower_bounds, other.lower_bounds),
+            upper_bounds=stack(self.upper_bounds, other.upper_bounds),
+            error_std=stack(self.error_std, other.error_std),
+            main_effects=None,
+            hierarchical_values=None,
+            clustering=None,
         )
         return new_exp
 
