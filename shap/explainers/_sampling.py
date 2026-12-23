@@ -40,6 +40,14 @@ class SamplingExplainer(KernelExplainer):
         KernelExplainer, this data can be the whole training set, even if that is a large set. This
         is because SamplingExplainer only samples from this background dataset.
 
+    nsamples : "auto" or int
+        The number of samples to use when explaining an instance (passed to
+        ``__call__``/``shap_values``). When more than one feature varies, an
+        integer value must be at least ``2 * num_varying_features`` (each
+        varying feature needs at least one pair of samples); smaller or
+        non-integer values raise ``ValueError``. ``"auto"`` uses
+        ``1000 * num_varying_features``.
+
     """
 
     def __init__(
