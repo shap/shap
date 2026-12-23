@@ -317,12 +317,13 @@ class Explanation(metaclass=MetaExplanation):
     def __getitem__(self, item) -> Explanation:
         """This adds support for OpChain indexing."""
         new_self = None
+        consumed = []  # indexes of `item` already applied by the 2D output_names work around
         if not isinstance(item, tuple):
             item = (item,)
 
         # convert any OpChains or magic strings
         pos = -1
-        for t in item:
+        for idx, t in enumerate(item):
             pos += 1
 
             # skip over Ellipsis
@@ -367,7 +368,7 @@ class Explanation(metaclass=MetaExplanation):
                             data=np.array(new_data),
                             display_data=self.display_data,
                             instance_names=self.instance_names,
-                            feature_names=np.array(new_data),  # FIXME: this is probably a bug
+                            feature_names=self.feature_names,
                             output_names=t,
                             output_indexes=self.output_indexes,
                             lower_bounds=self.lower_bounds,
@@ -378,6 +379,7 @@ class Explanation(metaclass=MetaExplanation):
                             clustering=self.clustering,
                         )
                         new_self.op_history = copy.copy(self.op_history)
+                        consumed.append(idx)
                         # new_self = copy.deepcopy(self)
                         # new_self.values = np.array(new_values)
                         # new_self.base_values = np.array(new_base_values)
@@ -414,7 +416,7 @@ class Explanation(metaclass=MetaExplanation):
                 item = tuple(tmp)
 
         # call slicer for the real work
-        item = tuple(v for v in item)  # SML I cut out: `if not isinstance(v, str)`
+        item = tuple(v for k, v in enumerate(item) if k not in consumed)  # SML I cut out: `if not isinstance(v, str)`
         if len(item) == 0:
             return new_self  # type: ignore
         if new_self is None:

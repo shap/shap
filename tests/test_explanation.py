@@ -127,6 +127,24 @@ def test_feature_names_slicing_for_square_arrays(random_seed, N):
     assert column_e.feature_names == "e"
 
 
+def test_slicing_by_output_name_with_per_instance_output_names_keeps_feature_names():
+    """Slicing by a string output name with 2D output_names keeps the feature names (GH #4982)."""
+    rs = np.random.RandomState(0)
+    exp = shap.Explanation(
+        values=rs.randn(3, 4, 2),
+        base_values=rs.randn(3, 2),
+        data=rs.randn(3, 4),
+        feature_names=["a", "b", "c", "d"],
+        output_names=np.array([["x", "y"]] * 3),
+    )
+    for sliced in (exp[:, :, "y"], exp[..., "y"]):
+        assert sliced.shape == (3, 4)
+        assert sliced.feature_names == ["a", "b", "c", "d"]
+        np.testing.assert_array_equal(sliced.values, exp.values[:, :, 1])
+        np.testing.assert_array_equal(sliced.base_values, exp.base_values[:, 1])
+        np.testing.assert_array_equal(sliced.data, exp.data)
+
+
 def test_populating_op_history():
     """Tests whether the Explanation.op_history attribute is populated properly after operations have been applied."""
     values = np.arange(-18, 17).reshape(7, 5)
