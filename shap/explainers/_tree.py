@@ -376,28 +376,47 @@ class TreeExplainer(Explainer):
                 # build the ensemble again, so that the node weights are computed from the preprocessed background
                 self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
 
-        # compute the expected value if we have a parsed tree for the cext
+        self.expected_value = self._expected_value_of_trees(None)
+        # the expected value of the default trees, restored when a call with a tree_limit is followed by one without
+        self.full_tree_expected_value = self.expected_value
+
+    def _expected_value_of_trees(self, tree_limit: int | None) -> Any:
+        """Compute the expected value of the trees that ``tree_limit`` selects (the default trees for ``None``).
+
+        For ``model_output="log_loss"`` the expected value depends on the label, so a function of the label is
+        returned instead.
+        """
         if self.model.model_output == "log_loss":
-            self.expected_value = self.__dynamic_expected_value
-        elif data is not None:
-            self.expected_value = self.model.predict(self.data).mean(0)  # type: ignore[union-attr]
-            if hasattr(self.expected_value, "__len__") and len(self.expected_value) == 1:
-                self.expected_value = self.expected_value[0]
-        elif hasattr(self.model, "node_sample_weight"):
-            self.expected_value = self.model.values[:, 0].sum(0)
-            if self.expected_value.size == 1:
-                self.expected_value = self.expected_value[0]
-            self.expected_value += self.model.base_offset
-            if self.model.model_output != "raw":
-                self.expected_value = None  # we don't handle transforms in this case right now...
+
+            def expected_value_given_label(y: npt.NDArray[Any]) -> npt.NDArray[Any]:
+                labels = np.ones(self.data.shape[0]) * y  # type: ignore[union-attr]
+                return self.model.predict(self.data, labels, tree_limit=tree_limit).mean(0)  # type: ignore[arg-type, union-attr]
+
+            return expected_value_given_label
+
+        expected_value: Any = None
+        if self.data is not None:
+            expected_value = self.model.predict(self.data, tree_limit=tree_limit).mean(0)  # type: ignore[union-attr]
+            if hasattr(expected_value, "__len__") and len(expected_value) == 1:
+                expected_value = expected_value[0]
+        elif hasattr(self.model, "node_sample_weight") and self.model.model_output == "raw":
+            # we don't handle transforms in this case right now...
+            expected_value = self.model.values[: self._number_of_trees(tree_limit), 0].sum(0)
+            if expected_value.size == 1:
+                expected_value = expected_value[0]
+            expected_value += self.model.base_offset
 
         # if our output format requires binary classification to be represented as two outputs then we do that here
-        if self.model.model_output == "probability_doubled" and self.expected_value is not None:
-            self.expected_value = [1 - self.expected_value, self.expected_value]
+        if self.model.model_output == "probability_doubled" and expected_value is not None:
+            expected_value = [1 - expected_value, expected_value]
+        return expected_value
 
-    def __dynamic_expected_value(self, y: npt.NDArray[Any]) -> npt.NDArray[Any]:
-        """This computes the expected value conditioned on the given label value."""
-        return self.model.predict(self.data, np.ones(self.data.shape[0]) * y).mean(0)  # type: ignore[union-attr]
+    def _update_expected_value_for_tree_limit(self, tree_limit: int) -> None:
+        """Set ``expected_value`` to the expected value of the trees that ``tree_limit`` selects."""
+        if tree_limit == self._number_of_trees(None):
+            self.expected_value = self.full_tree_expected_value
+        else:
+            self.expected_value = self._expected_value_of_trees(tree_limit)
 
     def __call__(  # type: ignore
         self,
@@ -517,12 +536,7 @@ class TreeExplainer(Explainer):
         int,
         bool,
     ]:
-        # see if we have a default tree_limit in place.
-        if tree_limit is None:
-            tree_limit = -1 if self.model.tree_limit is None else self.model.tree_limit
-
-        if tree_limit < 0 or tree_limit > self.model.values.shape[0]:
-            tree_limit = self.model.values.shape[0]
+        tree_limit = self._number_of_trees(tree_limit)
 
         flat_output = False
         if len(X.shape) == 1:
@@ -570,6 +584,14 @@ class TreeExplainer(Explainer):
             check_additivity = False
 
         return X, y, X_missing, flat_output, tree_limit, check_additivity  # type: ignore[return-value]
+
+    def _number_of_trees(self, tree_limit: int | None) -> int:
+        """Return the number of trees that shap's own algorithms use for the given ``tree_limit``."""
+        if tree_limit is None:
+            tree_limit = -1 if self.model.tree_limit is None else self.model.tree_limit
+        if tree_limit < 0 or tree_limit > self.model.values.shape[0]:
+            tree_limit = self.model.values.shape[0]
+        return tree_limit
 
     def _short_circuit_tree_path_dependent_to_external_shap_calculation(
         self,
@@ -751,6 +773,7 @@ class TreeExplainer(Explainer):
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
+        self._update_expected_value_for_tree_limit(tree_limit)
         transform = self.model.get_transform()
 
         # run the core algorithm using the C extension
@@ -811,7 +834,7 @@ class TreeExplainer(Explainer):
 
         out = self._get_shap_output(phi, flat_output)
         if check_additivity and self.model.model_output == "raw":
-            self.assert_additivity(out, self.model.predict(X))  # type: ignore[arg-type]
+            self.assert_additivity(out, self.model.predict(X, tree_limit=tree_limit))  # type: ignore[arg-type]
 
         # This statements handles the case of multiple outputs
         # e.g. a multi-class classification problem, multi-target regression problem
@@ -922,8 +945,10 @@ class TreeExplainer(Explainer):
             else:
                 self.expected_value = phi[0, -1, -1]
                 return phi[:, :-1, :-1]
-        elif (self.model.model_type == "catboost") and (
-            self.feature_perturbation == "tree_path_dependent"
+        elif (
+            self.model.model_type == "catboost"
+            and self.feature_perturbation == "tree_path_dependent"
+            and self.data is None
         ):  # thanks again to the CatBoost team for implementing this...
             assert tree_limit == -1, "tree_limit is not yet supported for CatBoost models!"
             import catboost
@@ -931,21 +956,22 @@ class TreeExplainer(Explainer):
             if not isinstance(X, catboost.Pool):
                 X = catboost.Pool(X, cat_features=self.model.cat_feature_indices)
             phi = self.model.original_model.get_feature_importance(data=X, fstr_type="ShapInteractionValues")
+            # restore the expected value of all trees, in case an earlier call used a tree_limit
+            self._update_expected_value_for_tree_limit(tree_limit)
             # note we pull off the last column and keep it as our expected_value
             if len(phi.shape) == 4:
-                self.expected_value = getattr(
-                    self,
-                    "expected_value",
-                    [phi[0, i, -1, -1] for i in range(phi.shape[1])],
-                )
+                if self.expected_value is None:
+                    self.expected_value = [phi[0, i, -1, -1] for i in range(phi.shape[1])]
                 return [phi[:, i, :-1, :-1] for i in range(phi.shape[1])]  # type: ignore[return-value]
             else:
-                self.expected_value = getattr(self, "expected_value", phi[0, -1, -1])
+                if self.expected_value is None:
+                    self.expected_value = phi[0, -1, -1]
                 return phi[:, :-1, :-1]
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
         X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
+        self._update_expected_value_for_tree_limit(tree_limit)
         # run the core algorithm using the C extension
         assert_import("cext")
         phi = np.zeros((X.shape[0], X.shape[1] + 1, X.shape[1] + 1, self.model.num_outputs))
@@ -1581,6 +1607,7 @@ class TreeEnsemble:
             try:
                 cb_loader = CatBoostTreeModelLoader(model)
                 self.trees = cb_loader.get_trees(data=data, data_missing=data_missing)
+                self.base_offset = cb_loader.bias
             except Exception:
                 self.trees = None  # we get here because the cext can't handle categorical splits yet
         elif safe_isinstance(model, "catboost.core.CatBoostClassifier"):
@@ -1591,6 +1618,7 @@ class TreeEnsemble:
             try:
                 cb_loader = CatBoostTreeModelLoader(model)
                 self.trees = cb_loader.get_trees(data=data, data_missing=data_missing)
+                self.base_offset = cb_loader.bias
             except Exception:
                 self.trees = None  # we get here because the cext can't handle categorical splits yet
             self.tree_output = "log_odds"
@@ -2692,6 +2720,12 @@ class CatBoostTreeModelLoader:
         self.num_trees = len(self.loaded_cb_model["oblivious_trees"])
         self.max_depth = self.loaded_cb_model["model_info"]["params"]["tree_learner_options"]["depth"]
 
+        # CatBoost predicts scale * (sum of the leaf values) + bias
+        scale, bias = self.loaded_cb_model.get("scale_and_bias", [1.0, [0.0]])
+        self.scale = float(scale)
+        bias = np.ravel(np.asarray(bias, dtype=float))
+        self.bias = bias[0] if len(bias) == 1 else bias
+
     def get_trees(
         self,
         data: npt.NDArray[Any] | None = None,
@@ -2714,7 +2748,7 @@ class CatBoostTreeModelLoader:
                     leaf_weights_unraveled[2 * index + 1] + leaf_weights_unraveled[2 * index + 2]
                 )
 
-            leaf_values = self.loaded_cb_model["oblivious_trees"][tree_index]["leaf_values"]
+            leaf_values = [self.scale * v for v in self.loaded_cb_model["oblivious_trees"][tree_index]["leaf_values"]]
             leaf_values_unraveled = [0] * (len(leaf_values) - 1) + leaf_values
 
             children_left = [i * 2 + 1 for i in range(len(leaf_values) - 1)]
