@@ -42,6 +42,10 @@ except ImportError as e:
 
 DEPRECATED_APPROX = object()
 
+# A categorical split's threshold is the sum of 2 ** (code - 1) over its category codes, which
+# double precision holds exactly for the codes 0 to 52.
+MAX_CATEGORY_CODE = 52
+
 output_transform_codes = {
     "identity": 0,
     "logistic": 1,
@@ -104,37 +108,36 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
-_XGBOOST_ENABLE_CATEGORICAL_DEFAULT_TRUE_VERSION = "3.3"
-
-
-def _xgboost_cat_unsupported(model: TreeEnsemble) -> None:
-    # XGBoost's own internal SHAP calculation (used for feature_perturbation=
-    # "tree_path_dependent") has natively supported categorical splits since
-    # XGBoost 1.5.0, so no guard is needed there. This guard only applies to
-    # shap's own C extension (used for "interventional" and by GPUTreeExplainer),
-    # which still cannot interpret XGBoost's categorical split encoding.
-    if model.model_type != "xgboost":
-        return
-
-    has_cat_columns = model.cat_feature_indices is not None
-    enable_categorical_flag = getattr(model, "_xgb_enable_categorical", False)
-
-    # Before XGBoost 3.3, `enable_categorical` defaulted to False, so a user
-    # setting it to True was a meaningful signal on its own (even before we can
-    # see any actual categorical columns, e.g. a Booster loaded without data).
-    # From 3.3 onward it defaults to True regardless of the data, so it's no
-    # longer trustworthy on its own -- only the actually-detected categorical
-    # columns (cat_feature_indices) are.
-    if enable_categorical_flag:
-        import xgboost
-
-        if version.parse(xgboost.__version__) < version.parse(_XGBOOST_ENABLE_CATEGORICAL_DEFAULT_TRUE_VERSION):
-            has_cat_columns = True
-
-    if has_cat_columns:
+def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
+    """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
+    categorical = model.threshold_types > 0
+    if np.any(model.thresholds[categorical] >= 2**MAX_CATEGORY_CODE):
         raise NotImplementedError(
-            "Categorical split is not yet supported. You can still use"
-            " TreeExplainer with `feature_perturbation=tree_path_dependent`."
+            f"Categorical splits on category codes above {MAX_CATEGORY_CODE} are not yet supported by shap's own"
+            ' algorithms. You can still use TreeExplainer with feature_perturbation="tree_path_dependent"'
+            " and no background data."
+        )
+    # The models split on category codes, while shap reads a pandas categorical column's categories.
+    # LightGBM uses the codes of every pandas categorical column, also where it splits on them as numbers.
+    dtypes = X.dtypes if isinstance(X, pd.DataFrame) else getattr(X, "data_dtypes", [])  # X can be a masker
+    include_pandas_categorical_column = any(
+        isinstance(dtype, pd.CategoricalDtype) and not dtype.categories.equals(pd.RangeIndex(len(dtype.categories)))
+        for dtype in dtypes
+    )
+    if (np.any(categorical) or model.model_type == "lightgbm") and include_pandas_categorical_column:
+        raise NotImplementedError(
+            "Pandas categorical columns whose categories are not their codes 0, 1, 2, ... are not yet"
+            " supported by shap's own algorithms. You can pass the category codes instead, or use"
+            ' TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
+        )
+    # A model built with missing=0 makes XGBoost read a 0 as "no value". It then follows the split's
+    # missing branch, while shap's own algorithms would read the 0 as an ordinary value, or as category 0.
+    missing = getattr(model, "_xgb_dmatrix_props", {}).get("missing")
+    if missing is not None and not np.isnan(missing):
+        raise NotImplementedError(
+            f"This XGBoost model was built with missing={missing}, so XGBoost reads {missing} as 'no value', while"
+            " shap's own algorithms would read it as an ordinary value. This is not yet supported. You can still"
+            ' use TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
         )
 
 
@@ -171,6 +174,7 @@ class TreeExplainer(Explainer):
         # FIXME: The `link` and `linearize_link` arguments are ignored. GH #3513
         link: Any = None,
         linearize_link: Any = None,
+        enable_experimental: bool = False,
     ) -> None:
         """Build a new Tree explainer for the passed model.
 
@@ -243,6 +247,14 @@ class TreeExplainer(Explainer):
             Deprecated, will be deprecated in v0.47.0 and removed in version v0.49.0.
             Please use the ``approximate`` argument in the :meth:`.shap_values` or ``__call__`` methods instead.
 
+        enable_experimental : bool, optional
+            Enable experimental algorithms where available. Defaults to False, using
+            the established algorithms. Currently, this enables Quadrature Tree SHAP
+            for exact path-dependent values and interactions, and exact
+            interventional values in double precision, computed by SHAP's CPU
+            extension. Model-native and GPU routing and approximate values are
+            currently unchanged.
+
         References
         ----------
         .. [1] Janzing, Dominik, Lenon Minorics, and Patrick Blöbaum.
@@ -308,6 +320,7 @@ class TreeExplainer(Explainer):
         _safe_check_tree_instance_experimental(model)
 
         self.data_missing = None if self.data is None else pd.isna(self.data)
+        self.enable_experimental = enable_experimental
         self.feature_perturbation = feature_perturbation
         self.expected_value = None
         if isinstance(model, TreeEnsemble):
@@ -318,7 +331,14 @@ class TreeExplainer(Explainer):
             self.model = model
         else:
             self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
+        # Route the background in the model's input dtype, as X is in _validate_inputs. sklearn
+        # compares float32(x) <= threshold, so a float64 background can take a different branch
+        # than the model does when a value lies within float32 rounding of a threshold.
+        if self.data is not None and self.data.dtype.kind in "biuf" and self.data.dtype != self.model.input_dtype:
+            self.data = self.data.astype(self.model.input_dtype)
         self.model_output = model_output
+        if self.data is not None and self.model.trees is not None:
+            _categorical_or_custom_missing_value_unsupported(self.model, masker)
         # self.model_output = self.model.model_output # this allows the TreeEnsemble to translate model outputs types by how it loads the model
 
         # check for unsupported combinations of feature_perturbation and model_outputs
@@ -353,9 +373,10 @@ class TreeExplainer(Explainer):
                 self.expected_value = self.model.predict(self.data).mean(0)  # type: ignore[union-attr]
             except ValueError:
                 raise ExplainerError(
-                    "Currently TreeExplainer can only handle models with categorical splits when "
-                    'feature_perturbation="tree_path_dependent" and no background data is passed. Please try again using '
-                    'shap.TreeExplainer(model, feature_perturbation="tree_path_dependent").'
+                    "TreeExplainer could not evaluate the model on the background data, which usually means that it"
+                    " holds values that are not numbers. For XGBoost and LightGBM models, pass a categorical column as"
+                    " its category codes. Otherwise use"
+                    ' shap.TreeExplainer(model, feature_perturbation="tree_path_dependent") with no background data.'
                 )
             if hasattr(self.expected_value, "__len__") and len(self.expected_value) == 1:
                 self.expected_value = self.expected_value[0]
@@ -561,7 +582,6 @@ class TreeExplainer(Explainer):
         tree_limit: int,
         approximate: bool,
         check_additivity: bool,
-        from_call: bool,
     ) -> npt.NDArray[Any] | None:
         # shortcut using the C++ version of Tree SHAP in XGBoost, LightGBM, and CatBoost
         model_output_vals = None
@@ -592,15 +612,11 @@ class TreeExplainer(Explainer):
         elif self.model.model_type == "lightgbm":
             assert not approximate, "approximate=True is not supported for LightGBM models!"
             phi = self.model.original_model.predict(X, num_iteration=tree_limit, pred_contrib=True)
-            # Note: the data must be joined on the last axis
-            if (
-                "objective" in self.model.original_model.params
-                and self.model.original_model.params["objective"] == "binary"
-            ):
-                if not from_call:
-                    warnings.warn(
-                        "LightGBM binary classifier with TreeExplainer shap values output has changed to a list of ndarray"
-                    )
+            # For sparse input LightGBM returns a sparse matrix, or one per class for multiclass models
+            if isinstance(phi, list):
+                phi = scipy.sparse.hstack(phi)
+            if scipy.sparse.issparse(phi):
+                phi = phi.toarray()
             if phi.shape[1] != X.shape[1] + 1:
                 try:
                     phi = phi.reshape(X.shape[0], phi.shape[1] // (X.shape[1] + 1), X.shape[1] + 1)
@@ -730,16 +746,16 @@ class TreeExplainer(Explainer):
             and self.data is None
         ):
             phi = self._short_circuit_tree_path_dependent_to_external_shap_calculation(
-                X, tree_limit, approximate, check_additivity, from_call
+                X, tree_limit, approximate, check_additivity
             )
             if phi is not None:
                 return phi
 
+        _categorical_or_custom_missing_value_unsupported(self.model, X)
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
         transform = self.model.get_transform()
-        _xgboost_cat_unsupported(self.model)
 
         # run the core algorithm using the C extension
         assert_import("cext")
@@ -767,6 +783,7 @@ class TreeExplainer(Explainer):
                 feature_perturbation_codes[self.feature_perturbation],
                 output_transform_codes[transform],
                 False,
+                getattr(self, "enable_experimental", False),
             )
         else:
             _cext.dense_tree_saabas(
@@ -917,6 +934,7 @@ class TreeExplainer(Explainer):
                 self.expected_value = getattr(self, "expected_value", phi[0, -1, -1])
                 return phi[:, :-1, :-1]
 
+        _categorical_or_custom_missing_value_unsupported(self.model, X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
         # run the core algorithm using the C extension
         assert_import("cext")
@@ -942,6 +960,7 @@ class TreeExplainer(Explainer):
             feature_perturbation_codes[self.feature_perturbation],
             output_transform_codes[transform],
             True,
+            getattr(self, "enable_experimental", False),
         )
 
         return self._get_shap_interactions_output(phi, flat_output)
@@ -1076,7 +1095,6 @@ class TreeEnsemble:
         self.tree_limit = None  # used for limiting the number of trees we use by default (like from early stopping)
         self.num_stacked_models = 1  # If this is greater than 1 it means we have multiple stacked models with the same number of trees in each model (XGBoost multi-output style)
         self.cat_feature_indices = None  # If this is set it tells us which features are treated categorically
-        self._xgb_enable_categorical = False
 
         # we use names like keras
         objective_name_map = {
@@ -1467,7 +1485,6 @@ class TreeEnsemble:
             # Some properties of the sklearn API are passed to a DMatrix object in
             # xgboost We need to make sure we do the same here - GH #3313
             self._xgb_dmatrix_props = get_xgboost_dmatrix_properties(model)
-            self._xgb_enable_categorical = bool(self._xgb_dmatrix_props.get("enable_categorical", False))
         elif safe_isinstance(model, ["xgboost.sklearn.XGBRegressor", "xgboost.sklearn.XGBRanker"]):
             self.original_model = model.get_booster()
             self._set_xgboost_model_attributes(
@@ -1479,7 +1496,6 @@ class TreeEnsemble:
             # Some properties of the sklearn API are passed to a DMatrix object in
             # xgboost We need to make sure we do the same here - GH #3313
             self._xgb_dmatrix_props = get_xgboost_dmatrix_properties(model)
-            self._xgb_enable_categorical = bool(self._xgb_dmatrix_props.get("enable_categorical", False))
         elif safe_isinstance(model, "lightgbm.basic.Booster"):
             assert_import("lightgbm")
             self.model_type = "lightgbm"
@@ -2498,7 +2514,7 @@ class XGBTreeModelLoader:
 
             # Xgboost uses < for thresholds where shap uses <= Move the threshold down
             # by the smallest possible increment
-            thresholds = np.where(is_leaf, 0.0, np.nextafter(thresholds, -np.float32(np.inf)))
+            thresholds = np.where(is_leaf, 0.0, np.nextafter(thresholds, -np.float32(np.inf))).astype(np.float64)
             threshold_types = np.zeros_like(thresholds, dtype=np.int32)
 
             self.values.append(leaf_weight.reshape(leaf_weight.size, 1))
@@ -2523,6 +2539,15 @@ class XGBTreeModelLoader:
 
             tree_categories = self.parse_categories(cat_nodes, cat_segments, cat_sizes, cats, self.node_cleft[-1])
             self.categories.append(tree_categories)
+
+            # XGBoost sends the categories in a split's set right and LightGBM sends them left. Swap the
+            # children to match LightGBM, and encode the set as its parser does, as the sum of 2 ** (cat - 1).
+            cleft, cright = self.node_cleft[-1], self.node_cright[-1]
+            for node in np.flatnonzero(split_types == 1):
+                cats = tree_categories[node]
+                thresholds[node] = sum(2.0 ** (cat - 1) for cat in cats) if max(cats) <= MAX_CATEGORY_CODE else np.inf
+                threshold_types[node] = 1
+                cleft[node], cright[node] = cright[node], cleft[node]
 
     @staticmethod
     def parse_categories(
@@ -2580,10 +2605,10 @@ class XGBTreeModelLoader:
                 "children_left": self.node_cleft[i],
                 "children_right": self.node_cright[i],
                 "children_default": self.children_default[i],
-                "feature": self.features[i],
-                "threshold": self.thresholds[i],
-                "threshold_type": self.threshold_types[i],
-                "value": self.values[i],
+                "features": self.features[i],
+                "thresholds": self.thresholds[i],
+                "threshold_types": self.threshold_types[i],
+                "values": self.values[i],
                 "node_sample_weight": self.sum_hess[i],
             }
             trees.append(SingleTree(info, data=data, data_missing=data_missing))
@@ -2851,20 +2876,6 @@ class TreeliteModelLoader:
                 threshold[nid] = float(np.sum(2.0 ** (node_cats.astype(np.float64) - 1)))
                 threshold_types[nid] = 1
                 children_default[nid] = cleft[nid] if default_left[nid] else cright[nid]
-                if 0 in node_cats:
-                    # The C extension uses (1 << (cat-1)); for cat=0 this is
-                    # (1 << -1) = UB, acting as (1 << 31) = 0x80000000 on x86.
-                    # cat=0 ALWAYS goes to children_right. Fix: complement encoding
-                    # + swap so cat=0 falls to children_right = the correct leaf.
-                    # 0xFFFFFF = 2^24-1: exactly representable in float32,
-                    # bit31=0 ensures cat=0 UB always ANDs to 0.
-                    bitmask_nz = int(threshold[nid])
-                    threshold[nid] = float(0xFFFFFF - bitmask_nz)
-                    children_left[nid], children_right[nid] = (
-                        children_right[nid],
-                        children_left[nid],
-                    )
-                    children_default[nid] = cleft[nid] if default_left[nid] else cright[nid]
 
         features = split_index.astype(np.int32)
 
