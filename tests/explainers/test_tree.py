@@ -709,6 +709,11 @@ def test_provided_background_tree_path_dependent():
     assert np.max(np.abs(diffs)) < 1e-4, "SHAP values don't sum to model output!"
     assert np.abs(explainer.expected_value - pred_scores.mean()) < 1e-6, "Bad expected_value!"
 
+    # the interaction values also use the background data, and keep its expected_value
+    interaction_values = explainer.shap_interaction_values(X)
+    np.testing.assert_allclose(interaction_values.sum(axis=2), shap_values, atol=1e-5)
+    assert np.abs(explainer.expected_value - pred_scores.mean()) < 1e-6, "Bad expected_value!"
+
 
 def test_provided_background_independent():
     xgboost = pytest.importorskip("xgboost")
