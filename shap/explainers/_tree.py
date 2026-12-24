@@ -111,7 +111,10 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
 def _check_hist_gradient_boosting_numeric_only(model: Any) -> None:
     """Reject HistGradientBoosting models with categorical features, whose splits are bitsets on reordered columns."""
     is_categorical = getattr(model, "is_categorical_", None)
-    if is_categorical is not None and np.any(is_categorical):
+    # a warm-started refit can reset is_categorical_ while keeping trees with categorical splits
+    if (is_categorical is not None and np.any(is_categorical)) or any(
+        predictor.nodes["is_categorical"].any() for iteration in model._predictors for predictor in iteration
+    ):
         emsg = "HistGradientBoosting models with categorical features are not yet supported by TreeExplainer."
         raise NotImplementedError(emsg)
 
@@ -192,6 +195,8 @@ class TreeExplainer(Explainer):
             The tree based machine learning model that we want to explain.
             XGBoost, LightGBM, CatBoost, Pyspark and most tree-based
             scikit-learn models are supported.
+            HistGradientBoosting models with categorical features raise a
+            ``NotImplementedError``.
 
         data : numpy.array or pandas.DataFrame
             The background dataset to use for integrating out features.
