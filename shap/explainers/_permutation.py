@@ -56,14 +56,14 @@ class PermutationExplainer(Explainer):
             game structure you can pass a ``shap.maskers.Tabular(data, clustering="correlation")`` object.
 
         seed: None or int
-            Seed for reproducibility
+            An integer restarts the permutation sequence on each call. Rows within
+            a call share one random stream. With None, each call uses a fresh seed.
 
         **call_args : valid argument to the __call__ method
             These arguments are saved and passed to the __call__ method as the new default values for these arguments.
 
         """
-        # setting seed for random generation: if seed is not None, then shap values computation should be reproducible
-        np.random.seed(seed)
+        self.seed = seed
 
         if masker is None:
             raise ValueError("masker cannot be None.")
@@ -118,8 +118,10 @@ class PermutationExplainer(Explainer):
         **kwargs: Any,
     ) -> Explanation | list[Explanation]:
         """Explain the output of the model on the given arguments."""
+        # Keep the original seeded shuffle sequence without changing NumPy's global state.
         return super().__call__(
             *args,
+            rng=np.random.RandomState(self.seed),
             max_evals=max_evals,
             main_effects=main_effects,
             error_bounds=error_bounds,
@@ -138,6 +140,7 @@ class PermutationExplainer(Explainer):
         batch_size: int | Literal["auto"],
         outputs: Any,
         silent: bool,
+        rng: np.random.RandomState | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Explains a single row and returns the tuple (row_values, row_expected_values, row_mask_shapes)."""
@@ -173,14 +176,16 @@ class PermutationExplainer(Explainer):
         history_pos = 0
         main_effect_values = None
         if ninds > 0:
+            if rng is None:  # explain_row can also be called directly
+                rng = np.random.RandomState(self.seed)
             for _ in range(npermutations):
                 # shuffle the indexes so we get a random permutation ordering
                 if row_clustering is not None:
                     # [TODO] This is shuffle does not work when inds is not a complete set of integers from 0 to M TODO: still true?
                     # assert len(inds) == len(fm), "Need to support partition shuffle when not all the inds vary!!"
-                    partition_tree_shuffle(inds, inds_mask, row_clustering)
+                    partition_tree_shuffle(inds, inds_mask, row_clustering, rng=rng)
                 else:
-                    np.random.shuffle(inds)
+                    rng.shuffle(inds)
 
                 # create a large batch of masks to evaluate
                 masks[1 : ninds + 1] = inds

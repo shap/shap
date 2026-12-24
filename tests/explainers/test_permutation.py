@@ -22,15 +22,25 @@ def test_permutation_seed_reproducibility(clustered):
     masker = shap.maskers.Partition(background, clustering=tree) if clustered else background
     rows = np.ones((8, 3))
     explainer = shap.PermutationExplainer(model, masker, seed=0)
-    values = explainer(rows, max_evals=7).values
+
+    def explain(estimator: shap.PermutationExplainer):
+        result = estimator(rows, max_evals=7)
+        assert isinstance(result, shap.Explanation)
+        return result.values
+
+    values = explain(explainer)
     np.testing.assert_array_equal(values.sum(axis=1), model(rows))
-    np.testing.assert_array_equal(explainer(rows, max_evals=7).values, values)
+    # Identical rows must not restart the stream at each row.
+    assert len(np.unique(values, axis=0)) > 1
+    np.testing.assert_array_equal(explain(explainer), values)
 
     stream = io.BytesIO()
     explainer.save(stream)
     stream.seek(0)
     restored = shap.Explainer.load(stream)
-    np.testing.assert_array_equal(restored(rows, max_evals=7).values, values)
+    assert isinstance(restored, shap.PermutationExplainer)
+    assert restored.seed == 0
+    np.testing.assert_array_equal(explain(restored), values)
 
 
 def test_permutation_preserves_global_random_state():

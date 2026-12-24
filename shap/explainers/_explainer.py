@@ -528,13 +528,16 @@ class Explainer(Serializable):
     ) -> None:
         """Write the explainer to the given file stream."""
         super().save(out_file)
-        with Serializer(out_file, "shap.Explainer", version=0) as s:
+        seed = self.seed if isinstance(self, explainers.PermutationExplainer) else None
+        with Serializer(out_file, "shap.Explainer", version=1 if seed is not None else 0) as s:
             s.save("model", self.model, model_saver)
             if hasattr(self, "masker"):
                 s.save("masker", self.masker, masker_saver)
             if hasattr(self, "data"):
                 s.save("data", self.data)
             s.save("link", self.link)
+            if seed is not None:
+                s.save("seed", seed)
 
     @classmethod
     def load(  # type: ignore[override]
@@ -560,13 +563,15 @@ class Explainer(Serializable):
             return cls._instantiated_load(in_file, model_loader=model_loader, masker_loader=masker_loader)
 
         kwargs = super().load(in_file, instantiate=False)
-        with Deserializer(in_file, "shap.Explainer", min_version=0, max_version=0) as s:
+        with Deserializer(in_file, "shap.Explainer", min_version=0, max_version=1) as s:
             kwargs["model"] = s.load("model", model_loader)
             if cls.__name__ == "KernelExplainer":
                 kwargs["data"] = s.load("data")
             else:
                 kwargs["masker"] = s.load("masker", masker_loader)
             kwargs["link"] = s.load("link")
+            if s.block_version >= 1:
+                kwargs["seed"] = s.load("seed")
         return kwargs
 
 
