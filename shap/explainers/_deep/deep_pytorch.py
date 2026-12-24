@@ -64,17 +64,13 @@ class PyTorchDeep(Explainer):
         self.target_handle = input_handle
 
     def add_handles(self, model):
-        """Add handles to all non-container layers in the model.
-        Recursively for non-container layers
-        """
+        """Add handles to all non-container layers in the model."""
         handles_list = []
-        model_children = list(model.children())
-        if model_children:
-            for child in model_children:
-                handles_list.extend(self.add_handles(child))
-        else:  # leaves
-            handles_list.append(model.register_forward_pre_hook(start_call))
-            handles_list.append(model.register_forward_hook(finish_call))
+        # modules() returns a module which is used in several places only once
+        for module in model.modules():
+            if not list(module.children()):  # leaves
+                handles_list.append(module.register_forward_pre_hook(start_call))
+                handles_list.append(module.register_forward_hook(finish_call))
         return handles_list
 
     def gradient(self, idx, inputs):
@@ -82,7 +78,8 @@ class PyTorchDeep(Explainer):
 
         self.model.zero_grad()
         X = [x.requires_grad_() for x in inputs]
-        outputs = self.model(*X)
+        # copies, since a leaf which requires a gradient can't be modified in-place
+        outputs = self.model(*[x.clone() for x in X])
         selected = [val for val in outputs[:, idx]]
         grads = []
         if self.interim:
@@ -150,54 +147,60 @@ class PyTorchDeep(Explainer):
         if self.interim:
             self.add_target_handle(self.layer)
 
-        # compute the attributions
-        output_phis = []
-        for i in range(model_output_ranks.shape[1]):
-            phis = []
-            if self.interim:
-                for k in range(len(self.interim_inputs_shape)):
-                    phis.append(np.zeros((X[0].shape[0],) + self.interim_inputs_shape[k][1:]))
-            else:
-                for k in range(len(X)):
-                    phis.append(np.zeros(X[k].shape))
-            for j in range(X[0].shape[0]):
-                # tile the inputs to line up with the background data samples
-                tiled_X = [
-                    X[t][j : j + 1].repeat((self.data[t].shape[0],) + tuple([1 for k in range(len(X[t].shape) - 1)]))
-                    for t in range(len(X))
-                ]
-                joint_x = [torch.cat((tiled_X[t], self.data[t]), dim=0) for t in range(len(X))]
-                # run attribution computation graph
-                feature_ind = model_output_ranks[j, i]
-                sample_phis = self.gradient(feature_ind, joint_x)
-                # assign the attributions to the right part of the output arrays
+        try:
+            # compute the attributions
+            output_phis = []
+            for i in range(model_output_ranks.shape[1]):
+                phis = []
                 if self.interim:
-                    sample_phis, output = sample_phis
-                    x, data = [], []
-                    for k in range(len(output)):
-                        x_temp, data_temp = np.split(output[k], 2)
-                        x.append(x_temp)
-                        data.append(data_temp)
-                    for t in range(len(self.interim_inputs_shape)):
-                        phis[t][j] = (sample_phis[t][self.data[t].shape[0] :] * (x[t] - data[t])).mean(0)
+                    for k in range(len(self.interim_inputs_shape)):
+                        phis.append(np.zeros((X[0].shape[0],) + self.interim_inputs_shape[k][1:]))
                 else:
-                    for t in range(len(X)):
-                        phis[t][j] = (
-                            (
-                                torch.from_numpy(sample_phis[t][self.data[t].shape[0] :]).to(self.device)
-                                * (X[t][j : j + 1] - self.data[t])
-                            )
-                            .cpu()
-                            .detach()
-                            .numpy()
-                            .mean(0)
+                    for k in range(len(X)):
+                        phis.append(np.zeros(X[k].shape))
+                for j in range(X[0].shape[0]):
+                    # tile the inputs to line up with the background data samples
+                    tiled_X = [
+                        X[t][j : j + 1].repeat(
+                            (self.data[t].shape[0],) + tuple([1 for k in range(len(X[t].shape) - 1)])
                         )
-            output_phis.append(phis[0] if not self.multi_input else phis)
-        # cleanup; remove all gradient handles
-        for handle in handles:
-            handle.remove()
-        if self.interim:
-            self.target_handle.remove()
+                        for t in range(len(X))
+                    ]
+                    joint_x = [torch.cat((tiled_X[t], self.data[t]), dim=0) for t in range(len(X))]
+                    # run attribution computation graph
+                    feature_ind = model_output_ranks[j, i]
+                    sample_phis = self.gradient(feature_ind, joint_x)
+                    # assign the attributions to the right part of the output arrays
+                    if self.interim:
+                        sample_phis, output = sample_phis
+                        x, data = [], []
+                        for k in range(len(output)):
+                            x_temp, data_temp = np.split(output[k], 2)
+                            x.append(x_temp)
+                            data.append(data_temp)
+                        for t in range(len(self.interim_inputs_shape)):
+                            phis[t][j] = (sample_phis[t][self.data[t].shape[0] :] * (x[t] - data[t])).mean(0)
+                    else:
+                        for t in range(len(X)):
+                            phis[t][j] = (
+                                (
+                                    torch.from_numpy(sample_phis[t][self.data[t].shape[0] :]).to(self.device)
+                                    * (X[t][j : j + 1] - self.data[t])
+                                )
+                                .cpu()
+                                .detach()
+                                .numpy()
+                                .mean(0)
+                            )
+                output_phis.append(phis[0] if not self.multi_input else phis)
+        finally:
+            # cleanup; also if the model failed, in which case some calls are not finished
+            for handle in handles:
+                handle.remove()
+            if self.interim:
+                self.target_handle.remove()
+            for module in self.model.modules():
+                end_call(module)
 
         # check that the SHAP values sum up to the model output
         if check_additivity:
@@ -230,8 +233,9 @@ class ModuleCall:
     ResNet block), so the tensors are kept per call and not on the module.
     """
 
-    def __init__(self, module, x):
+    def __init__(self, module, input, x):
         self.module = module
+        self.input = input
         self.x = x.detach()
         self.y = None
         self.grad_output = None
@@ -266,7 +270,7 @@ def start_call(module, input):
     x = input[0].clone()
     if not x.requires_grad:
         return None
-    call = ModuleCall(module, x)
+    call = ModuleCall(module, input[0], x)
     x.register_hook(call.deeplift_grad)
     if call.inplace:
         # keep the input, it is needed for the deeplift gradient
@@ -275,17 +279,27 @@ def start_call(module, input):
     return (x, *input[1:])
 
 
+def end_call(module):
+    """Remove the current call from the module, and restore the module"""
+    call = module.__dict__.pop("shap_call", None)
+    if call is not None and call.inplace:
+        module.inplace = True
+    return call
+
+
 def finish_call(module, input, output):
     """The forward hook used to save the output of the call and its gradient"""
-    call = module.__dict__.pop("shap_call", None)
+    call = end_call(module)
     if call is None:
         return None
-    if call.inplace:
-        module.inplace = True
 
     y = output[0] if isinstance(output, tuple) else output
     call.y = y.detach()
     y.register_hook(call.save_grad_output)
+    original_input, call.input = call.input, None
+    if call.inplace:
+        # an in-place module overwrites its input and returns it
+        return original_input.copy_(y)
     # return a copy, since the model may modify the output in-place
     return (y.clone(), *output[1:]) if isinstance(output, tuple) else y.clone()
 

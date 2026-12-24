@@ -648,6 +648,95 @@ def test_pytorch_inplace_residual_block():
     assert not {"x", "y", "shap_call"} & set(vars(model_inplace.relu))
 
 
+def test_pytorch_module_shared_between_parents():
+    """A module should be hooked once, also if several parents contain it"""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    def model(first, second):
+        return nn.Sequential(
+            nn.Sequential(nn.Linear(4, 6), first), nn.Sequential(nn.Linear(6, 5), second), nn.Linear(5, 2)
+        )
+
+    torch.manual_seed(0)
+    relu = nn.ReLU()
+    separate, shared = model(nn.ReLU(), nn.ReLU()), model(relu, relu)
+    shared.load_state_dict(separate.state_dict())
+    background, x = torch.randn(10, 4), torch.randn(3, 4)
+
+    expected = shap.DeepExplainer(separate, background).shap_values(x)
+    actual = shap.DeepExplainer(shared, background).shap_values(x)
+    np.testing.assert_allclose(actual, expected, atol=1e-6)
+
+
+def test_pytorch_inplace_activation_changes_its_input():
+    """The input of an in-place activation is overwritten, and the model may use it again"""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    class Model(nn.Module):
+        def __init__(self, inplace):
+            super().__init__()
+            self.inplace = inplace
+            self.relu = nn.ReLU(inplace=inplace)
+
+        def forward(self, x):
+            h = x * 1
+            y = self.relu(h)
+            if self.inplace:
+                y += 1  # y and h are the same tensor
+            else:
+                h = y = y + 1
+            return y + 2 * h
+
+    background, x = torch.tensor([[-1.0, 2.0]]), torch.tensor([[1.0, -3.0]])
+    # shap_values also checks that the values sum up to the model output
+    actual = shap.DeepExplainer(Model(inplace=True), background).shap_values(x)
+    expected = shap.DeepExplainer(Model(inplace=False), background).shap_values(x)
+    np.testing.assert_allclose(actual, expected, atol=1e-6)
+
+
+def test_pytorch_inplace_activation_as_first_layer():
+    """The model may modify its own input in-place"""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    torch.manual_seed(0)
+    model, model_inplace = (nn.Sequential(nn.ReLU(inplace=i), nn.Linear(4, 2)) for i in (False, True))
+    model_inplace.load_state_dict(model.state_dict())
+    background, x = torch.rand(10, 4), torch.randn(3, 4)
+
+    expected = shap.DeepExplainer(model, background).shap_values(x)
+    actual = shap.DeepExplainer(model_inplace, background).shap_values(x)
+    np.testing.assert_allclose(actual, expected, atol=1e-6)
+
+
+def test_pytorch_model_is_restored_after_an_error():
+    """A failing forward pass should not leave hooks or changed modules behind"""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(4, 6), nn.ReLU(inplace=True), nn.Linear(6, 2))
+    background, x = torch.randn(10, 4), torch.randn(3, 4)
+    explainer = shap.DeepExplainer(model, background)
+    expected = explainer.shap_values(x)
+
+    def fail(input):
+        raise RuntimeError("failed on purpose")
+
+    relu = model[1]
+    relu.forward = fail
+    with pytest.raises(RuntimeError, match="failed on purpose"):
+        explainer.shap_values(x)
+    del relu.forward
+
+    assert relu.inplace
+    assert "shap_call" not in vars(relu)
+    assert not any(module._forward_hooks or module._forward_pre_hooks for module in model.modules())
+    np.testing.assert_allclose(explainer.shap_values(x), expected, atol=1e-6)
+
+
 @pytest.mark.parametrize("torch_device", TORCH_DEVICES)
 def test_pytorch_single_output(torch_device):
     """Testing single outputs"""
