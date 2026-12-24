@@ -12,7 +12,8 @@ from .. import explainers, links, maskers, models
 from .._explanation import Explanation
 from .._serializable import Deserializer, Serializable, Serializer
 from ..utils import safe_isinstance, show_progress
-from ..utils._exceptions import InvalidAlgorithmError
+from ..utils._exceptions import InvalidAlgorithmError, InvalidMaskerError
+from ..utils._legacy import Data
 from ..utils.transformers import is_transformers_lm
 
 if TYPE_CHECKING:
@@ -302,14 +303,31 @@ class Explainer(Serializable):
                     **kwargs,
                 )
             elif algorithm == "kernel":
-                # KernelExplainer has a narrower signature (model, data, ...)
-                # and does not take a linearize_link kwarg. GH #3996.
+                # KernelExplainer takes background data instead of a masker, "identity" or
+                # "logit" instead of a link function, and no linearize_link. GH #3996.
+                if isinstance(masker, (pd.DataFrame, pd.Series, np.ndarray, Data)) or scipy.sparse.issparse(masker):
+                    data = masker
+                elif isinstance(self.masker, maskers.Independent):
+                    data = self.masker.data
+                    if hasattr(self.masker, "feature_names"):
+                        data = pd.DataFrame(data, columns=self.masker.feature_names)
+                else:
+                    raise InvalidMaskerError(
+                        "algorithm='kernel' needs background data or a shap.maskers.Independent masker!"
+                    )
+                if self.link is links.identity:
+                    kernel_link = "identity"
+                elif self.link is links.logit:
+                    kernel_link = "logit"
+                else:
+                    raise TypeError("algorithm='kernel' only supports shap.links.identity and shap.links.logit!")
+
                 self.__class__ = explainers.KernelExplainer
                 explainers.KernelExplainer.__init__(  # type: ignore[call-arg]
                     self,  # type: ignore[arg-type]
                     self.model,
-                    self.masker,
-                    link=self.link,
+                    data,
+                    link=kernel_link,
                     feature_names=self.feature_names,  # type: ignore[arg-type]
                     **kwargs,
                 )

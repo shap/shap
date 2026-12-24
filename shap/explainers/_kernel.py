@@ -228,6 +228,7 @@ class KernelExplainer(Explainer):
             base_values=ev_tiled,
             data=X.to_numpy() if isinstance(X, pd.DataFrame) else X,
             feature_names=feature_names,
+            output_names=getattr(self, "output_names", None),  # set when built through shap.Explainer
             compute_time=time.time() - start_time,
         )
 
