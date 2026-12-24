@@ -1,12 +1,43 @@
 """Unit tests for the Permutation explainer."""
 
+import io
 import pickle
 
 import numpy as np
+import pytest
 
 import shap
 
 from . import common
+
+
+@pytest.mark.parametrize("clustered", [False, True])
+def test_permutation_seed_reproducibility(clustered):
+    # A three-way interaction depends on permutation order even with reverse sampling.
+    def model(x):
+        return np.prod(x, axis=1)
+
+    background = np.zeros((1, 3))
+    tree = np.array([[0, 1, 0.5, 2], [3, 2, 1, 3]])
+    masker = shap.maskers.Partition(background, clustering=tree) if clustered else background
+    rows = np.ones((8, 3))
+    explainer = shap.PermutationExplainer(model, masker, seed=0)
+    values = explainer(rows, max_evals=7).values
+    np.testing.assert_array_equal(values.sum(axis=1), model(rows))
+    np.testing.assert_array_equal(explainer(rows, max_evals=7).values, values)
+
+    stream = io.BytesIO()
+    explainer.save(stream)
+    stream.seek(0)
+    restored = shap.Explainer.load(stream)
+    np.testing.assert_array_equal(restored(rows, max_evals=7).values, values)
+
+
+def test_permutation_preserves_global_random_state():
+    state = np.random.get_state()
+    explainer = shap.PermutationExplainer(lambda x: x.sum(axis=1), np.zeros((1, 3)), seed=42)
+    explainer(np.ones((1, 3)), max_evals=7)
+    np.testing.assert_equal(np.random.get_state(), state)
 
 
 def test_exact_second_order():
