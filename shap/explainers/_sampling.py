@@ -210,10 +210,18 @@ class SamplingExplainer(KernelExplainer):
         X_masked = self.X_masked[: nsamples * 2, :]
         inds = np.arange(X.shape[1])
 
+        # background rows must be drawn with their weights (e.g. from shap.kmeans), so that the
+        # estimates are taken against the same weighted background as self.fnull
+        weights = self.data.weights
+        uniform_weights = np.all(weights == weights[0])
+
         for i in range(nsamples):
             np.random.shuffle(inds)
             pos = np.where(inds == j)[0][0]
-            rind = np.random.randint(X.shape[0])
+            if uniform_weights:
+                rind = np.random.randint(X.shape[0])
+            else:
+                rind = np.random.choice(X.shape[0], p=weights)
             X_masked[i, :] = x
             X_masked[i, inds[pos + 1 :]] = X[rind, inds[pos + 1 :]]
             X_masked[-(i + 1), :] = x
