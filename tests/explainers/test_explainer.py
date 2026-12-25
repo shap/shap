@@ -115,3 +115,23 @@ def test_explainer_dataframe_column_order():
     assert shuffled.feature_names == normal.feature_names
     np.testing.assert_allclose(shuffled.values, normal.values)
     np.testing.assert_allclose(shuffled.base_values, normal.base_values)
+
+
+def test_explainer_dataframe_duplicate_column_order():
+    """Reordered duplicate labels must not expand the input frame."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(100, 3)), columns=["a", "a", "b"])
+    y = 2 * X.iloc[:, 0] + X.iloc[:, 1] + X.iloc[:, 2]
+    model = sklearn.linear_model.LinearRegression().fit(X.to_numpy(), y)
+    explainer = shap.Explainer(model, X)
+
+    row = X.iloc[:1]
+    normal = explainer(row)
+    shuffled = explainer(row.iloc[:, [2, 0, 1]])
+
+    assert shuffled.feature_names == normal.feature_names
+    np.testing.assert_allclose(shuffled.values, normal.values)
+    np.testing.assert_allclose(shuffled.base_values, normal.base_values)

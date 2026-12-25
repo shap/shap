@@ -318,6 +318,11 @@ class Explainer(Serializable):
         Note this default version could be an abstract method that is implemented by each algorithm-specific
         subclass of Explainer. Descriptions of each subclasses' __call__ arguments
         are available in their respective doc-strings.
+
+        If a DataFrame input has the same columns as the background data in a
+        different order, it is aligned to the background order, so the returned
+        Explanation's feature axis (values, data and feature_names) follows
+        the background order rather than the caller's column order.
         """
         # if max_evals == "auto":
         #     self._brute_force_fallback
@@ -352,8 +357,16 @@ class Explainer(Serializable):
                 background_names = getattr(self.masker, "feature_names", None)
                 if background_names is not None and not callable(background_names):
                     background_names = list(background_names)
-                    if list(args[i].columns) != background_names and set(args[i].columns) == set(background_names):
-                        args[i] = args[i][background_names]
+                    input_names = list(args[i].columns)
+                    if input_names != background_names and len(input_names) == len(background_names):
+                        # Match occurrences in order so duplicate labels do
+                        # not expand the frame when selected by name.
+                        positions = {}
+                        for pos, name in enumerate(input_names):
+                            positions.setdefault(name, []).append(pos)
+                        if sorted(map(repr, input_names)) == sorted(map(repr, background_names)):
+                            order = [positions[name].pop(0) for name in background_names]
+                            args[i] = args[i].iloc[:, order]
                 feature_names[i] = list(args[i].columns)  # type: ignore[call-overload, index]
                 args[i] = args[i].to_numpy()  # type: ignore[index]
 
