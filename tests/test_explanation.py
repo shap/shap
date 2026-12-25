@@ -5,6 +5,7 @@ from textwrap import dedent
 import numpy as np
 import pandas as pd
 import pytest
+import scipy as sp
 from pytest import param
 from sklearn.datasets import load_wine
 from sklearn.ensemble import RandomForestClassifier
@@ -88,6 +89,26 @@ def test_explanation_hstack_stacks_data_and_feature_names():
 
     # data that only one explanation has cannot be aligned with the stacked values
     assert exp1.hstack(shap.Explanation(values=np.ones((2, 1)), base_values=base_vals)).data is None
+
+
+def test_explanation_hstack_sparse_data_and_feature_names_per_row():
+    """`hstack` keeps sparse data sparse and joins feature names within each row."""
+    base_vals = np.full(2, 0.5)
+    data = np.array([[10.0, 0.0], [0.0, 40.0]])
+    exp1 = shap.Explanation(
+        values=np.ones((2, 2)),
+        base_values=base_vals,
+        data=sp.sparse.csr_matrix(data),
+        feature_names=[["a", "b"], ["c", "d"]],
+    )
+    exp2 = shap.Explanation(
+        values=np.ones((2, 1)), base_values=base_vals, data=sp.sparse.csr_matrix([[5.0], [0.0]]), feature_names=["e"]
+    )
+    new_exp = exp1.hstack(exp2)
+    assert sp.sparse.issparse(new_exp.data)
+    np.testing.assert_array_equal(new_exp.data.toarray(), [[10.0, 0.0, 5.0], [0.0, 40.0, 0.0]])
+    np.testing.assert_array_equal(new_exp.feature_names, [["a", "b", "e"], ["c", "d", "e"]])
+    np.testing.assert_array_equal(exp2.hstack(exp1).feature_names, [["e", "a", "b"], ["e", "c", "d"]])
 
 
 def test_explanation_hstack_errors(random_seed):
