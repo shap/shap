@@ -346,6 +346,14 @@ class Explainer(Serializable):
 
             # convert DataFrames to numpy arrays
             if isinstance(args[i], pd.DataFrame):
+                # If the background data had named columns, align the input
+                # columns to that order; otherwise values would be matched
+                # to features positionally and explained as a different row.
+                background_names = getattr(self.masker, "feature_names", None)
+                if background_names is not None and not callable(background_names):
+                    background_names = list(background_names)
+                    if list(args[i].columns) != background_names and set(args[i].columns) == set(background_names):
+                        args[i] = args[i][background_names]
                 feature_names[i] = list(args[i].columns)  # type: ignore[call-overload, index]
                 args[i] = args[i].to_numpy()  # type: ignore[index]
 

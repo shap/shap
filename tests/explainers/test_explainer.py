@@ -95,3 +95,23 @@ def test_explainer_xgboost():
     # check the properties of Explanation object
     assert explanation.values.shape == (*X.shape,)  # type: ignore[union-attr]
     assert explanation.base_values.shape == (len(X),)  # type: ignore[union-attr]
+
+
+def test_explainer_dataframe_column_order():
+    """Shuffled input columns must give the same explanation, by feature name."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(100, 3)), columns=["a", "b", "c"])
+    y = 2 * X["a"] + X["b"]  # c has no effect
+    model = sklearn.linear_model.LinearRegression().fit(X, y)
+    explainer = shap.Explainer(model, X)
+
+    row = X.iloc[:1]
+    normal = explainer(row)
+    shuffled = explainer(row[["c", "a", "b"]])
+
+    assert shuffled.feature_names == normal.feature_names
+    np.testing.assert_allclose(shuffled.values, normal.values)
+    np.testing.assert_allclose(shuffled.base_values, normal.base_values)
