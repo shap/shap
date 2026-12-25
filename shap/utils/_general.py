@@ -279,7 +279,7 @@ def safe_isinstance(obj: Any, class_path_str: str | list[str]) -> bool:
 
 
 def format_value(s: Any, format_str: str) -> str:
-    """Strips trailing zeros and uses a unicode minus sign."""
+    """Strips the trailing zeros of a decimal fraction and uses a unicode minus sign."""
     if not issubclass(type(s), str):
         s = format_str % s
     # only a decimal fraction has zeros to strip: "100" or "Grade 10" must stay as they are
