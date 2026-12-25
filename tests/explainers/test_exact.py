@@ -4,6 +4,7 @@ import pickle
 
 import numpy as np
 from conftest import compare_numpy_outputs_against_baseline
+from shap._cutils import compute_grey_code_row_values_st
 
 import shap
 
@@ -17,7 +18,7 @@ def test_tabular_simple_case():
     sk = pytest.importorskip("sklearn")
 
     model = xgboost.XGBClassifier(tree_method="exact", base_score=0.5)
-    X, y = sk.datasets.make_classification(n_samples=100, n_features=2, n_informative=2, n_redundant=0, return_X_y=True)
+    X, y = sk.datasets.make_classification(n_samples=100, n_features=2, n_informative=2, n_redundant=0)
 
     X_train = X[:80]
     X_test = X[80:]
@@ -35,6 +36,34 @@ def test_tabular_simple_case():
 def test_interactions():
     model, data = common.basic_xgboost_scenario(100)
     return common.test_interactions_additivity(shap.explainers.ExactExplainer, model.predict, data, data)
+
+
+def test_multi_output_interactions():
+    row_values = np.zeros((2, 2, 2))
+    mask = np.zeros(2, dtype=bool)
+    inds = np.array([0, 1], dtype=np.int64)
+    outputs = np.array([[0.0, 10.0], [2.0, 20.0], [8.0, 80.0], [3.0, 30.0]])
+    shapley_coeff = np.array([0.5, 0.5])
+    extended_delta_indexes = np.array([2147483647, 0, 1, 0], dtype=np.int64)
+
+    compute_grey_code_row_values_st(row_values, mask, inds, outputs, shapley_coeff, extended_delta_indexes, 2147483647)
+
+    expected = np.array([[[0.0, 0.0], [1.5, 20.0]], [[1.5, 20.0], [0.0, 0.0]]])
+    np.testing.assert_allclose(row_values, expected)
+
+
+def test_interactions_match_coalition_means():
+    background = np.array([[0.0, 2.0], [2.0, 0.0]])
+    rows = np.array([[4.0, 3.0]])
+
+    def model(data):
+        left, right = data.T
+        return left * right + 2 * left
+
+    explanation = shap.ExactExplainer(model, background)(rows, interactions=2)
+    # The empty, left-only, right-only and full coalition means are 2, 12, 5 and 20.
+    np.testing.assert_array_equal(explanation.base_values, [2.0])
+    np.testing.assert_array_equal(explanation.values, [[[10.0, 2.5], [2.5, 3.0]]])
 
 
 @compare_numpy_outputs_against_baseline(func_file=__file__)
