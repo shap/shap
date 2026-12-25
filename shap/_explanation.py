@@ -645,8 +645,7 @@ class Explanation(metaclass=MetaExplanation):
         return self._apply_binary_operator(other, operator.sub, "__sub__")
 
     def __rsub__(self, other: Explanation | npt.NDArray[Any] | float | int) -> Explanation:  # type: ignore[misc]
-        # other - self: the operands are passed to binary_op as (self, other)
-        return self._apply_binary_operator(other, lambda x, y: y - x, "__rsub__")
+        return self._apply_binary_operator(other, operator.sub, "__sub__")
 
     def __mul__(self, other: Explanation | npt.NDArray[Any] | float | int) -> Explanation:
         return self._apply_binary_operator(other, operator.mul, "__mul__")
@@ -933,7 +932,9 @@ def group_features(shap_values: Explanation, feature_map: dict[str, str]) -> Exp
         sv_new.values[:i] if rank1 else sv_new.values[:, :i],
         base_values=sv_new.base_values,
         data=sv_new.data[:i] if rank1 else sv_new.data[:, :i],
-        display_data=None if shap_values.display_data is None else _stack_display_columns(display_cols, rank1),
+        display_data=None
+        if shap_values.display_data is None
+        else _stack_display_columns(display_cols, sv_new.data[..., :i].shape),
         instance_names=None,
         feature_names=None if sv_new.feature_names is None else sv_new.feature_names[:i],
         output_names=None,
@@ -947,14 +948,11 @@ def group_features(shap_values: Explanation, feature_map: dict[str, str]) -> Exp
     )
 
 
-def _stack_display_columns(cols: list[Any], rank1: bool) -> npt.NDArray[Any]:
+def _stack_display_columns(cols: list[Any], shape: tuple[int, ...]) -> npt.NDArray[Any]:
     """Stack display columns as objects, so text labels and summed numbers can share an array."""
-    out = np.empty(len(cols) if rank1 else (len(cols[0]), len(cols)), dtype=object)
+    out = np.empty(shape, dtype=object)
     for j, col in enumerate(cols):
-        if rank1:
-            out[j] = col
-        else:
-            out[:, j] = col
+        out[..., j] = col
     return out
 
 
