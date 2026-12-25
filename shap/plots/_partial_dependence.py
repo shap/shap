@@ -28,6 +28,23 @@ def compute_bounds(xmin, xmax, xv):
     return (xmin, xmax)
 
 
+def _frame_with_values(frame, feature_names, values):
+    """Copy ``frame``, name its columns ``feature_names`` and set whole columns from ``{index: value}``.
+
+    Columns that are not set keep their dtypes, so models that check them (such as
+    XGBoost with categorical features) still accept the input.
+    """
+    out = frame.copy()
+    out.columns = range(out.shape[1])  # address columns by position, even with repeated names
+    for index, value in values.items():
+        if pd.api.types.is_numeric_dtype(out[index]):
+            out[index] = value  # replaces the column, so integers can take fractional values
+        else:
+            out.iloc[:, index] = value
+    out.columns = feature_names
+    return out
+
+
 def partial_dependence(
     ind,
     model,
@@ -56,20 +73,13 @@ def partial_dependence(
     else:
         features = data
 
-    # convert from DataFrames if we got any. Keep a reference to the
-    # original DataFrame so we can reconstruct with the same per-column
-    # dtypes — see GH #3670: rebuilding via ``pd.DataFrame(arr, columns=...)``
-    # drops categorical dtypes, which causes XGBoost (and other frameworks
-    # that care about column types) to reject the prediction input when
-    # ``enable_categorical=True``.
-    use_dataframe = False
-    features_df: pd.DataFrame | None = None
+    # convert from DataFrames if we got any, keeping the original for building model inputs
+    features_df = None
     if isinstance(features, pd.DataFrame):
         if feature_names is None:
             feature_names = features.columns
         features_df = features
         features = features.values
-        use_dataframe = True
 
     if feature_names is None:
         feature_names = [f"Feature {i}" for i in range(features.shape[1])]
@@ -86,14 +96,10 @@ def partial_dependence(
             features_tmp = features.copy()
             ice_vals = np.zeros((npoints, features.shape[0]))
             for i in range(npoints):
-                features_tmp[:, ind] = xs[i]
-                if use_dataframe:
-                    # Preserve dtypes of non-target columns (GH #3670).
-                    assert features_df is not None
-                    df = features_df.copy()
-                    df.iloc[:, ind] = xs[i]
-                    ice_vals[i, :] = model(df)
+                if features_df is not None:
+                    ice_vals[i, :] = model(_frame_with_values(features_df, feature_names, {ind: xs[i]}))
                 else:
+                    features_tmp[:, ind] = xs[i]
                     ice_vals[i, :] = model(features_tmp)
             # if linewidth is None:
             #     linewidth = 1
@@ -103,13 +109,10 @@ def partial_dependence(
         features_tmp = features.copy()
         vals = np.zeros(npoints)
         for i in range(npoints):
-            features_tmp[:, ind] = xs[i]
-            if use_dataframe:
-                assert features_df is not None
-                df = features_df.copy()
-                df.iloc[:, ind] = xs[i]
-                vals[i] = model(df).mean()
+            if features_df is not None:
+                vals[i] = model(_frame_with_values(features_df, feature_names, {ind: xs[i]})).mean()
             else:
+                features_tmp[:, ind] = xs[i]
                 vals[i] = model(features_tmp).mean()
 
         if ax is None:
@@ -172,11 +175,8 @@ def partial_dependence(
 
         if model_expected_value is not False or shap_values is not None:
             if model_expected_value is True:
-                if use_dataframe:
-                    # Use the original DataFrame directly; rebuilding from
-                    # ``features`` would drop categorical dtypes (GH #3670).
-                    assert features_df is not None
-                    model_expected_value = model(features_df).mean()
+                if features_df is not None:
+                    model_expected_value = model(_frame_with_values(features_df, feature_names, {})).mean()
                 else:
                     model_expected_value = model(features).mean()
             else:
@@ -247,11 +247,15 @@ def partial_dependence(
         vals = np.zeros((npoints, npoints))
         for i in range(npoints):
             for j in range(npoints):
-                features_tmp[:, ind0] = xs0[i]
-                features_tmp[:, ind1] = xs1[j]
                 x0[i, j] = xs0[i]
                 x1[i, j] = xs1[j]
-                vals[i, j] = model(features_tmp).mean()
+                if features_df is not None:
+                    values = {ind0: xs0[i], ind1: xs1[j]}
+                    vals[i, j] = model(_frame_with_values(features_df, feature_names, values)).mean()
+                else:
+                    features_tmp[:, ind0] = xs0[i]
+                    features_tmp[:, ind1] = xs1[j]
+                    vals[i, j] = model(features_tmp).mean()
 
         fig = plt.figure()
         ax = fig.add_subplot(111, projection="3d")

@@ -1,66 +1,65 @@
 """Tests for shap.plots._partial_dependence."""
 
-import matplotlib
-
-matplotlib.use("Agg")  # headless backend for CI
-
 import numpy as np
 import pandas as pd
+import pytest
 
 import shap
 
 
-def test_partial_dependence_preserves_categorical_dtypes():
-    """Regression test for https://github.com/shap/shap/issues/3670.
-
-    ``shap.plots.partial_dependence`` previously reconstructed temporary
-    DataFrames as ``pd.DataFrame(arr, columns=...)``, which silently
-    promotes ``category`` columns to ``object`` dtype. That breaks any
-    model (notably XGBoost with ``enable_categorical=True``) that
-    validates column dtypes on the prediction call.
-
-    This test uses a stub predict function that asserts the DataFrame it
-    receives still has categorical dtypes where the original input did.
-    """
+@pytest.fixture()
+def frame():
     rs = np.random.RandomState(0)
-    n = 50
-    df = pd.DataFrame(
+    n = 30
+    return pd.DataFrame(
         {
-            "numeric": rs.randn(n).astype("float64"),
-            "cat_small": pd.Categorical(rs.choice(["a", "b", "c"], size=n)),
-            "cat_bool": pd.Categorical(rs.choice([True, False], size=n)),
+            "int": rs.randint(0, 100, n),
+            "float": rs.randn(n),
+            "cat": pd.Categorical(rs.choice(["a", "b", "c"], n)),
         }
     )
 
-    expected_dtypes = df.dtypes.to_dict()
 
-    seen_frames: list[pd.DataFrame] = []
+@pytest.mark.parametrize(
+    "ind, ice",
+    [("float", True), ("float", False), ("int", True), ("int", False), (("int", "float"), False)],
+)
+def test_partial_dependence_preserves_dtypes_of_other_columns(frame, ind, ice):
+    """Regression test for https://github.com/shap/shap/issues/3670."""
+    seen = []
 
-    def model(frame):
-        # The plot function is expected to hand us a DataFrame (because
-        # we passed one in). If it downgrades to ndarray the cast below
-        # will raise before we get to the dtype check.
-        assert isinstance(frame, pd.DataFrame), (
-            f"partial_dependence should keep the DataFrame input type; got {type(frame)}"
-        )
-        seen_frames.append(frame)
-        for col, expected in expected_dtypes.items():
-            if col == "numeric":
-                continue  # this is the column being varied
-            assert frame[col].dtype == expected, (
-                f"column {col!r} dtype changed from {expected} to {frame[col].dtype} (GH #3670)"
-            )
-        return np.full(len(frame), 0.5)
+    def model(x):
+        seen.append(x.dtypes)
+        return np.zeros(len(x))
 
-    # hist=False avoids a matplotlib histogram path that isn't relevant here.
+    shap.plots.partial_dependence(ind, model, frame, ice=ice, hist=False, show=False, npoints=3)
+
+    varied = ind if isinstance(ind, tuple) else (ind,)
+    assert seen
+    for dtypes in seen:
+        for column in frame.columns.difference(varied):
+            assert dtypes[column] == frame[column].dtype
+
+
+def test_partial_dependence_passes_feature_names_to_model(frame):
+    names = ["a", "b", "c"]
+
+    def model(x):
+        assert list(x.columns) == names
+        return np.zeros(len(x))
+
     shap.plots.partial_dependence(
-        "numeric",
-        model,
-        df,
-        ice=False,
-        hist=False,
-        show=False,
+        "b", model, frame, feature_names=names, model_expected_value=True, hist=False, show=False, npoints=3
     )
 
-    # Sanity: the model was actually called (otherwise the test proves nothing).
-    assert seen_frames, "model callable was never invoked"
+
+def test_partial_dependence_does_not_modify_input(frame):
+    original = frame.copy()
+
+    def model(x):
+        x.iloc[:, 1] = 0.0
+        return np.zeros(len(x))
+
+    shap.plots.partial_dependence("float", model, frame, model_expected_value=True, hist=False, show=False, npoints=3)
+
+    pd.testing.assert_frame_equal(frame, original)
