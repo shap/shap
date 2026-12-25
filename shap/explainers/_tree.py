@@ -2507,7 +2507,8 @@ class XGBTreeModelLoader:
         self.category_mappings = {}
         for feature, encoding in enumerate(booster["model"].get("cats", {}).get("enc", [])):
             if len(encoding.get("offsets", [])) > 0:  # strings, as UTF-8 bytes and the offset of each string
-                labels = np.asarray(encoding["values"]).astype(np.uint8).tobytes()
+                # XGBoost 3.5 renamed "values" to "utf8_bytes"
+                labels = np.asarray(encoding.get("utf8_bytes", encoding.get("values"))).astype(np.uint8).tobytes()
                 offsets = encoding["offsets"]
                 if not labels.isascii() and version.parse(xgb.__version__) < version.parse("3.4"):
                     self.category_mappings[feature] = None  # XGBoost 3.1 to 3.3 save these strings wrongly
