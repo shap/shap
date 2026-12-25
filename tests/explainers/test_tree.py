@@ -3763,3 +3763,85 @@ def test_treelite_lightgbm_scaled_sigmoid():
 
     sv = shap.TreeExplainer(tl_model, data=X, model_output="probability")(X)
     np.testing.assert_allclose(sv.base_values + sv.values.sum(axis=1), model.predict(X), rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "model_cls,kwargs",
+    [
+        (GradientBoostingClassifier, {"n_estimators": 10, "random_state": 0}),
+        (sklearn.ensemble.HistGradientBoostingClassifier, {"max_iter": 10, "random_state": 0}),
+    ],
+)
+def test_tree_explainer_log_loss_sklearn_classifiers(model_cls, kwargs):
+    """TreeExplainer(model_output='log_loss') computes true binary log-loss and numeric base_values."""
+    X, y = sklearn.datasets.make_classification(n_samples=80, n_features=4, random_state=0)
+    model = model_cls(**kwargs).fit(X, y)
+
+    explainer = shap.TreeExplainer(model, X[:20], model_output="log_loss")
+    assert explainer.model.objective == "binary_crossentropy"
+    assert explainer.model.get_transform() == "logistic_nlogloss"
+
+    exp = explainer(X[:6], y[:6])
+    margins = model.decision_function(X[:6])
+    true_loss = np.logaddexp(0.0, margins) - y[:6] * margins
+
+    assert exp.base_values.dtype.kind == "f"
+    assert exp.base_values.shape == (6,)
+    np.testing.assert_allclose(exp.base_values + exp.values.sum(axis=1), true_loss, atol=1e-5)
+    # Scalar expected_value(y_scalar) remains supported
+    np.testing.assert_allclose(explainer.expected_value(y[0]), exp.base_values[0], atol=1e-12)
+    # Single 1D sample call produces scalar base_value
+    exp_single = explainer(X[0], [y[0]])
+    assert np.ndim(exp_single.base_values) == 0
+    np.testing.assert_allclose(exp_single.base_values + exp_single.values.sum(), true_loss[0], atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "model_cls,kwargs",
+    [
+        (sklearn.ensemble.RandomForestRegressor, {"n_estimators": 10, "random_state": 0}),
+        (sklearn.ensemble.ExtraTreesRegressor, {"n_estimators": 10, "random_state": 0}),
+        (DecisionTreeRegressor, {"max_depth": 4, "random_state": 0}),
+        (GradientBoostingRegressor, {"n_estimators": 10, "random_state": 0}),
+        (sklearn.ensemble.HistGradientBoostingRegressor, {"max_iter": 10, "random_state": 0}),
+    ],
+)
+def test_tree_explainer_log_loss_sklearn_regressors(model_cls, kwargs):
+    """Default sklearn >= 1.0 regressors map squared_error and return numeric base_values for log_loss."""
+    X, y = sklearn.datasets.make_regression(n_samples=80, n_features=4, random_state=0)
+    model = model_cls(**kwargs).fit(X, y)
+
+    explainer = shap.TreeExplainer(model, X[:20], model_output="log_loss")
+    assert explainer.model.objective == "squared_error"
+    assert explainer.model.get_transform() == "squared_loss"
+
+    exp = explainer(X[:6], y[:6])
+    preds = model.predict(X[:6])
+    true_loss = (preds - y[:6]) ** 2
+
+    assert exp.base_values.dtype.kind == "f"
+    assert exp.base_values.shape == (6,)
+    np.testing.assert_allclose(exp.base_values + exp.values.sum(axis=1), true_loss, atol=1e-3)
+
+
+@pytest.mark.parametrize(
+    "model_cls,kwargs,is_classifier",
+    [
+        (RandomForestClassifier, {"n_estimators": 5, "random_state": 0}, True),
+        (sklearn.ensemble.ExtraTreesClassifier, {"n_estimators": 5, "random_state": 0}, True),
+        (DecisionTreeClassifier, {"max_depth": 3, "random_state": 0}, True),
+        (GradientBoostingClassifier, {"loss": "exponential", "n_estimators": 5, "random_state": 0}, True),
+        (GradientBoostingRegressor, {"loss": "absolute_error", "n_estimators": 5, "random_state": 0}, False),
+    ],
+)
+def test_tree_explainer_log_loss_rejects_probability_trees_and_unsupported_losses(model_cls, kwargs, is_classifier):
+    """Probability-output classifiers and non-supported boosting losses must raise instead of applying wrong transforms."""
+    if is_classifier:
+        X, y = sklearn.datasets.make_classification(n_samples=60, n_features=4, random_state=0)
+    else:
+        X, y = sklearn.datasets.make_regression(n_samples=60, n_features=4, random_state=0)
+    model = model_cls(**kwargs).fit(X, y)
+
+    explainer = shap.TreeExplainer(model, X[:20], model_output="log_loss")
+    with pytest.raises(NotImplementedError, match='model_output = "log_loss" is not yet supported'):
+        explainer(X[:4], y[:4])
