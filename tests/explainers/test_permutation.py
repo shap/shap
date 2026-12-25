@@ -2,6 +2,7 @@
 
 import io
 import pickle
+from functools import partial
 
 import numpy as np
 import pytest
@@ -41,6 +42,17 @@ def test_permutation_seed_reproducibility(clustered):
     assert isinstance(restored, shap.PermutationExplainer)
     assert restored.seed == 0
     np.testing.assert_array_equal(explain(restored), values)
+
+
+def test_permutation_legacy_pickle_without_seed():
+    explainer = shap.PermutationExplainer(partial(np.sum, axis=1), np.zeros((1, 3)))
+    # Older Python pickles have no seed in their instance state.
+    del explainer.seed
+    restored = pickle.loads(pickle.dumps(explainer))
+
+    result = restored(np.ones((1, 3)), max_evals=7)
+    np.testing.assert_array_equal(result.values, np.ones((1, 3)))
+    restored.save(io.BytesIO())
 
 
 def test_permutation_preserves_global_random_state():

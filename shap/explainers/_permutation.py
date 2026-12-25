@@ -30,6 +30,9 @@ class PermutationExplainer(Explainer):
     See `Permutation explainer examples <https://shap.readthedocs.io/en/latest/example_notebooks/api_examples/explainers/Permutation.html>`_
     """
 
+    # Pickles created before seed was stored lack an instance attribute.
+    seed: int | None = None
+
     def __init__(
         self,
         model: Any,
