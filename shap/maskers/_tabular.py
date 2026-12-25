@@ -48,6 +48,7 @@ class Tabular(Masker):
         self.output_dataframe = False
         if isinstance(data, pd.DataFrame):
             self.feature_names = data.columns
+            self.data_dtypes = data.dtypes
             data = data.values
             self.output_dataframe = True
 
