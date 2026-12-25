@@ -600,6 +600,36 @@ def test_catboost_categorical():
     assert np.abs(explanation.values.sum(1) + explanation.base_values - predicted).max() < 1e-4
 
 
+def test_catboost_interventional_numeric_columns_after_categorical():
+    """Numeric features after a categorical column must map to their own columns (#5437)."""
+    catboost = pytest.importorskip("catboost")
+    rng = np.random.default_rng(0)
+    n = 500
+    X = pd.DataFrame({"color": rng.integers(0, 3, n), "size": rng.normal(size=n), "noise": rng.normal(size=n)})
+    y = 3 * X["size"] + rng.normal(scale=0.1, size=n)
+    model = catboost.CatBoostRegressor(iterations=50, depth=3, verbose=False, cat_features=["color"])
+    model.fit(X, y)
+
+    shap_values = shap.TreeExplainer(model, data=X.iloc[:100]).shap_values(X.iloc[:200])
+    expected = model.get_feature_importance(catboost.Pool(X.iloc[:200], cat_features=["color"]), type="ShapValues")
+
+    assert np.argmax(np.abs(shap_values).mean(0)) == X.columns.get_loc("size")
+    assert np.allclose(np.abs(shap_values).mean(0), np.abs(expected[:, :-1]).mean(0), atol=0.1)
+
+
+def test_catboost_interventional_categorical_splits_raise():
+    catboost = pytest.importorskip("catboost")
+    rng = np.random.default_rng(0)
+    n = 500
+    X = pd.DataFrame({"color": rng.integers(0, 3, n), "size": rng.normal(size=n)})
+    y = 2 * (X["color"] == 1) + X["size"]
+    model = catboost.CatBoostRegressor(iterations=50, depth=3, verbose=False, cat_features=["color"])
+    model.fit(X, y)
+
+    with pytest.raises(NotImplementedError, match="categorical splits"):
+        shap.TreeExplainer(model, data=X.iloc[:100])
+
+
 def test_catboost_interactions():
     # GH #3324
     catboost = pytest.importorskip("catboost")

@@ -334,6 +334,11 @@ class TreeExplainer(Explainer):
         self.model_output = model_output
         if self.data is not None and self.model.trees is not None:
             _categorical_or_custom_missing_value_unsupported(self.model, masker)
+        if self.data is not None and self.model.trees is None and self.model.model_type == "catboost":
+            raise NotImplementedError(
+                "CatBoost models with categorical splits are not yet supported by shap's own algorithms. You can"
+                ' still use TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
+            )
         # self.model_output = self.model.model_output # this allows the TreeEnsemble to translate model outputs types by how it loads the model
 
         # check for unsupported combinations of feature_perturbation and model_outputs
@@ -2678,6 +2683,7 @@ class CatBoostTreeModelLoader:
     loaded_cb_model: dict[str, Any]
     num_trees: int
     max_depth: int
+    _float_to_flat_index: dict[int, int]
 
     def __init__(self, cb_model: Any) -> None:
         import tempfile
@@ -2690,6 +2696,8 @@ class CatBoostTreeModelLoader:
 
         # load the CatBoost oblivious trees specific parameters
         self.num_trees = len(self.loaded_cb_model["oblivious_trees"])
+        float_features = self.loaded_cb_model.get("features_info", {}).get("float_features", [])
+        self._float_to_flat_index = {f["feature_index"]: f["flat_feature_index"] for f in float_features}
         self.max_depth = self.loaded_cb_model["model_info"]["params"]["tree_learner_options"]["depth"]
 
     def get_trees(
@@ -2734,16 +2742,14 @@ class CatBoostTreeModelLoader:
             # split features and borders go from leafs to the root
             for elem in self.loaded_cb_model["oblivious_trees"][tree_index]["splits"]:
                 split_type = elem.get("split_type")
-                if split_type == "FloatFeature":
-                    split_feature_index = elem.get("float_feature_index")
-                    borders.append(elem["border"])
-                elif split_type == "OneHotFeature":
-                    split_feature_index = elem.get("cat_feature_index")
-                    borders.append(elem["value"])
-                else:
-                    split_feature_index = elem.get("ctr_target_border_idx")
-                    borders.append(elem["border"])
-                split_features_index.append(split_feature_index)
+                if split_type != "FloatFeature":
+                    # OneHotFeature and OnlineCtr splits compare a hash or a target statistic,
+                    # not a column value, so they can't be written as numeric splits.
+                    raise NotImplementedError(f"CatBoost {split_type} splits are not supported by the C extension.")
+                # float_feature_index counts numeric features only; the column in the data is
+                # flat_feature_index.
+                split_features_index.append(self._float_to_flat_index[elem["float_feature_index"]])
+                borders.append(elem["border"])
 
             split_features_index_unraveled = []
             for counter, feature_index in enumerate(split_features_index[::-1]):
