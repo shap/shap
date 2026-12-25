@@ -3702,6 +3702,114 @@ def test_approximate_shap_values_with_categorical_splits(library, use_background
     np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, prediction, atol=1e-5)
 
 
+@pytest.mark.parametrize(
+    "model_name, categories",
+    [
+        ("DecisionTreeRegressor", np.arange(6)),
+        ("RandomForestClassifier", np.array([3, 9, 10, 40, 41, 500])),
+        ("ExtraTreesRegressor", np.array(list("fbdace"))),  # random splits are stored differently
+    ],
+)
+def test_sklearn_categorical_splits(model_name, categories):
+    """SHAP values are exact for scikit-learn's native categorical splits, whatever the categories are."""
+    pytest.importorskip("sklearn", minversion="1.10")
+    rng = np.random.default_rng(0)
+    codes = rng.integers(0, len(categories), size=600)
+    X = pd.DataFrame({"x0": rng.normal(size=600), "c": categories[codes], "x1": rng.normal(size=600)})
+    X["c"] = X["c"].astype("category")
+    y = np.array([0.0, 6.0, -3.0, 2.0, -6.0, 4.0])[codes] + X["x0"]
+    module = sklearn.tree if model_name.startswith("Decision") else sklearn.ensemble
+    model = getattr(module, model_name)(max_depth=4, random_state=0, categorical_features="from_dtype")
+    is_classifier = model_name.endswith("Classifier")
+    model.fit(X, y > 0 if is_classifier else y)
+
+    predict = model.predict_proba if is_classifier else model.predict
+    X_explain, background = X.iloc[:20].copy(), X.iloc[-20:]
+    X_explain.iloc[0, 1] = np.nan
+
+    # ExactExplainer masks numbers, so give it each category's position in place of the category
+    def encode(data):
+        return data.assign(c=pd.Index(categories).get_indexer(data["c"])).to_numpy(dtype=float)
+
+    def predict_encoded(data):
+        frame = pd.DataFrame(data, columns=X.columns)
+        frame["c"] = [categories[int(i)] if i >= 0 else np.nan for i in frame["c"]]
+        return predict(frame)
+
+    masker = shap.maskers.Independent(encode(background), max_samples=len(background))
+    exact = shap.ExactExplainer(predict_encoded, masker)(encode(X_explain))
+
+    explainer = shap.TreeExplainer(model, background)
+    explanation = explainer(X_explain)
+    np.testing.assert_allclose(explanation.values, exact.values, atol=1e-6)
+    np.testing.assert_allclose(explainer.shap_values(X_explain.iloc[1]), explanation.values[1])
+    unseen = X_explain.to_numpy()
+    unseen[0, 1] = -1 if categories.dtype.kind == "i" else "z"  # a value not seen in fit is read as missing
+    np.testing.assert_allclose(explainer(unseen).values, explanation.values)
+
+    for data in (None, background):
+        explainer = shap.TreeExplainer(model, data, feature_perturbation="tree_path_dependent")
+        explanation = explainer(X_explain)
+        total = explanation.values.sum(axis=1) + explanation.base_values
+        np.testing.assert_allclose(total, predict(X_explain), atol=1e-6)
+    interactions = explainer.shap_interaction_values(X_explain)
+    np.testing.assert_allclose(interactions.sum(axis=2), explanation.values, atol=1e-6)
+
+    if not is_classifier:
+        model.criterion = "mse"  # shap has no objective for "squared_error", so log_loss would raise
+        explainer = shap.TreeExplainer(model, background, model_output="log_loss")
+        labels = y.iloc[:20].to_numpy()
+        values = explainer.shap_values(X_explain, labels)
+        base = [explainer.expected_value(label) for label in labels]
+        np.testing.assert_allclose(values.sum(axis=1) + base, (predict(X_explain) - labels) ** 2, atol=1e-5)
+
+
+def test_sklearn_categorical_tree_of_a_forest():
+    """A tree taken from a forest reads category codes, not the input of the forest."""
+    pytest.importorskip("sklearn", minversion="1.10")
+    codes = np.random.default_rng(0).integers(0, 6, size=600)
+    y = np.array([0.0, 6.0, -3.0, 2.0, -6.0, 4.0])[codes]
+    model = sklearn.ensemble.RandomForestRegressor(
+        n_estimators=2, max_depth=3, categorical_features=[0], random_state=0
+    )
+    tree = model.fit(pd.DataFrame({"c": np.array(list("fbdace"))[codes]}), y).estimators_[0]
+    X = codes[:20, None].astype(np.float32)
+
+    explanation = shap.TreeExplainer(tree)(X)
+    total = explanation.values[:, 0] + explanation.base_values
+    np.testing.assert_allclose(total, tree.predict(X, check_input=False), atol=1e-6)
+
+
+@pytest.mark.parametrize("n_categories", [53, 54])
+def test_sklearn_categorical_splits_on_codes_above_52_raise(n_categories):
+    """Random categorical splits work up to code 52, the last one shap's own algorithms can hold."""
+    pytest.importorskip("sklearn", minversion="1.10")
+    X = np.repeat(np.arange(float(n_categories)), 20)[:, None]
+    y = np.random.default_rng(0).normal(size=n_categories)[X[:, 0].astype(int)]
+    model = sklearn.ensemble.ExtraTreesRegressor(n_estimators=5, random_state=0, categorical_features=[0]).fit(X, y)
+    explainer = shap.TreeExplainer(model)
+
+    if n_categories <= MAX_CATEGORY_CODE + 1:
+        explanation = explainer(scipy.sparse.csr_matrix(X))
+        np.testing.assert_allclose(explanation.values[:, 0] + explanation.base_values, model.predict(X), atol=1e-6)
+    else:
+        with pytest.raises(NotImplementedError, match=f"above {MAX_CATEGORY_CODE}") as error:
+            explainer(X)
+        assert "tree_path_dependent" not in str(error.value)
+
+
+def test_ngboost_categorical_base_learner_raises():
+    pytest.importorskip("sklearn", minversion="1.10")
+    ngboost = pytest.importorskip("ngboost")
+    X = np.repeat(np.arange(4.0), 25)[:, None]
+    y = np.random.default_rng(0).normal(size=100) + X[:, 0]
+    base = sklearn.tree.DecisionTreeRegressor(max_depth=2, categorical_features=[0])
+    model = ngboost.NGBRegressor(Base=base, n_estimators=2, verbose=False).fit(X, y)
+
+    with pytest.raises(NotImplementedError, match="categorical_features"):
+        shap.TreeExplainer(model, model_output=0)  # type: ignore[arg-type]
+
+
 def test_treelite_xgboost_multiple_targets():
     """Trees assigned to different regression targets must not be summed together."""
     treelite = pytest.importorskip("treelite", minversion="4.0")

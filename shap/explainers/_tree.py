@@ -108,19 +108,65 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
+def _sklearn_splits(tree: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Return the thresholds and threshold types of a scikit-learn (or compatible) tree."""
+    thresholds = tree.threshold.astype(np.float64)
+    threshold_types = np.zeros_like(thresholds, dtype=np.int32)
+    split_kind = getattr(tree, "split_kind", None)  # scikit-learn >= 1.10
+    if split_kind is None:
+        return thresholds, threshold_types
+    for node in np.flatnonzero(split_kind > 0):
+        codes = np.arange(tree._n_categories[tree.feature[node]], dtype=np.uint32)
+        bitset = tree._left_cat_bitset[node]
+        if split_kind[node] == 1:  # the bitset holds the codes that go left
+            goes_left = bitset[codes // 32] >> (codes % 32)
+        else:  # a random split: the first word seeds a hash of the code (scikit-learn's mix_uint32)
+            goes_left = codes ^ bitset[0]
+            goes_left ^= goes_left >> np.uint32(16)
+            goes_left *= np.uint32(0x7FEB352D)
+            goes_left ^= goes_left >> np.uint32(15)
+            goes_left *= np.uint32(0x846CA68B)
+            goes_left ^= goes_left >> np.uint32(16)
+        codes = codes[goes_left & 1 == 1]
+        fits = np.all(codes <= MAX_CATEGORY_CODE)
+        thresholds[node] = np.sum(2.0 ** (codes - 1.0)) if fits else np.inf
+        threshold_types[node] = 1
+    return thresholds, threshold_types
+
+
+def _sklearn_encode(model: Any, X: Any) -> np.ndarray:
+    """Turn the input of a scikit-learn tree or forest with categorical features into what its trees split on."""
+    from sklearn.utils.validation import validate_data
+
+    if scipy.sparse.issparse(X):
+        X = X.toarray()
+    flat = X.ndim == 1
+    if isinstance(X, pd.Series):
+        X = X.to_frame().T
+    elif not isinstance(X, pd.DataFrame):
+        X = np.atleast_2d(X)
+        names = getattr(model, "feature_names_in_", None)
+        if names is not None:
+            X = pd.DataFrame(X, columns=names)
+    validate_data(model, X, reset=False, skip_check_array=True)  # checks the feature names, as predict does
+    X = model._preprocess_X(X, reset=False)
+    return X[0] if flat else X
+
+
 def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
     if np.any(model.thresholds[categorical] >= 2**MAX_CATEGORY_CODE):
-        raise NotImplementedError(
-            f"Categorical splits on category codes above {MAX_CATEGORY_CODE} are not yet supported by shap's own"
-            ' algorithms. You can still use TreeExplainer with feature_perturbation="tree_path_dependent"'
-            " and no background data."
-        )
+        message = f"Categorical splits on category codes above {MAX_CATEGORY_CODE} are not yet supported by shap's own"
+        message += " algorithms."
+        if model.model_type != "internal":  # the model's library computes these SHAP values itself
+            message += ' You can still use TreeExplainer with feature_perturbation="tree_path_dependent"'
+            message += " and no background data."
+        raise NotImplementedError(message)
     # The models split on category codes, while shap reads a pandas categorical column's categories.
     # LightGBM uses the codes of every pandas categorical column, also where it splits on them as numbers.
     dtypes = X.dtypes if isinstance(X, pd.DataFrame) else getattr(X, "data_dtypes", [])  # X can be a masker
-    include_pandas_categorical_column = any(
+    include_pandas_categorical_column = model.input_encoder is None and any(
         isinstance(dtype, pd.CategoricalDtype) and not dtype.categories.equals(pd.RangeIndex(len(dtype.categories)))
         for dtype in dtypes
     )
@@ -380,7 +426,7 @@ class TreeExplainer(Explainer):
         if self.model.model_output == "log_loss":
             self.expected_value = self.__dynamic_expected_value
         elif data is not None:
-            self.expected_value = self.model.predict(self.data).mean(0)  # type: ignore[union-attr]
+            self.expected_value = self.model.predict(self.data, preprocessed=True).mean(0)  # type: ignore[union-attr]
             if hasattr(self.expected_value, "__len__") and len(self.expected_value) == 1:
                 self.expected_value = self.expected_value[0]
         elif hasattr(self.model, "node_sample_weight"):
@@ -397,7 +443,8 @@ class TreeExplainer(Explainer):
 
     def __dynamic_expected_value(self, y: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """This computes the expected value conditioned on the given label value."""
-        return self.model.predict(self.data, np.ones(self.data.shape[0]) * y).mean(0)  # type: ignore[union-attr]
+        labels = np.ones(self.data.shape[0]) * y  # type: ignore[union-attr]
+        return self.model.predict(self.data, labels, preprocessed=True).mean(0)  # type: ignore[union-attr]
 
     def __call__(  # type: ignore
         self,
@@ -811,7 +858,7 @@ class TreeExplainer(Explainer):
 
         out = self._get_shap_output(phi, flat_output)
         if check_additivity and self.model.model_output == "raw":
-            self.assert_additivity(out, self.model.predict(X))  # type: ignore[arg-type]
+            self.assert_additivity(out, self.model.predict(X, preprocessed=True))  # type: ignore[arg-type]
 
         # This statements handles the case of multiple outputs
         # e.g. a multi-class classification problem, multi-target regression problem
@@ -1066,6 +1113,7 @@ class TreeEnsemble:
     tree_limit: int | None
     num_stacked_models: int
     cat_feature_indices: npt.NDArray[Any] | None
+    input_encoder: Any = None  # a model whose trees split on its encoded input, not on the input itself
     original_model: Any
     children_left: npt.NDArray[np.int32]
     children_right: npt.NDArray[np.int32]
@@ -1105,6 +1153,13 @@ class TreeEnsemble:
         self.tree_limit = None  # used for limiting the number of trees we use by default (like from early stopping)
         self.num_stacked_models = 1  # If this is greater than 1 it means we have multiple stacked models with the same number of trees in each model (XGBoost multi-output style)
         self.cat_feature_indices = None  # If this is set it tells us which features are treated categorically
+        # A tree taken from a forest has no preprocessor of its own: it splits on category codes.
+        if (
+            getattr(model, "is_categorical_", None) is not None
+            and hasattr(model, "_validate_X_predict")
+            and getattr(model, "_preprocessor", None) is not None
+        ):
+            self.input_encoder = model  # a scikit-learn tree or forest with categorical features
 
         # we use names like keras
         objective_name_map = {
@@ -1641,6 +1696,8 @@ class TreeEnsemble:
                 ],
             ), "You must use default_tree_learner!"
             shap_trees = [trees[param_idx] for trees in model.base_models]
+            if any(getattr(t, "is_categorical_", None) is not None for t in shap_trees):
+                raise NotImplementedError("NGBoost base learners with categorical_features are not yet supported.")
             self.internal_dtype = shap_trees[0].tree_.value.dtype.type
             self.input_dtype = np.float32
             scaling = -model.learning_rate * np.array(model.scalings)  # output is weighted average of trees
@@ -1834,6 +1891,9 @@ class TreeEnsemble:
             sure that the output of this method is not modified later on.
 
         """
+        if self.input_encoder is not None:
+            X = _sklearn_encode(self.input_encoder, X)
+
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
@@ -1858,6 +1918,8 @@ class TreeEnsemble:
         y: npt.NDArray[Any] | None = None,
         output: str | None = None,
         tree_limit: int | None = None,
+        *,
+        preprocessed: bool = False,
     ) -> npt.NDArray[Any] | float:
         """A consistent interface to make predictions from this model.
 
@@ -1866,6 +1928,10 @@ class TreeEnsemble:
         tree_limit : None (default) or int
             Limit the number of trees used by the model. By default None means no use the limit of the
             original model, and -1 means no limit.
+
+        preprocessed : bool
+            Whether X is already the output of :meth:`preprocess_data`, which must not be applied twice:
+            a model's category codes are not its input.
 
         """
         if output is None:
@@ -1885,7 +1951,8 @@ class TreeEnsemble:
         if tree_limit is None:
             tree_limit = -1 if self.tree_limit is None else self.tree_limit
 
-        X = self.preprocess_data(X)
+        if not preprocessed:
+            X = self.preprocess_data(X)
         flat_output = False
         if len(X.shape) == 1:
             flat_output = True
@@ -2024,8 +2091,7 @@ class SingleTree:
             if hasattr(tree, "missing_go_to_left"):
                 self.children_default = np.where(tree.missing_go_to_left, self.children_left, self.children_right)
             self.features = tree.feature.astype(np.int32)
-            self.thresholds = tree.threshold.astype(np.float64)
-            self.threshold_types = np.zeros_like(self.thresholds, dtype=np.int32)
+            self.thresholds, self.threshold_types = _sklearn_splits(tree)
             self.values = tree.value.reshape(tree.value.shape[0], tree.value.shape[1] * tree.value.shape[2])
             if normalize:
                 self.values = (self.values.T / self.values.sum(1)).T
