@@ -1,5 +1,6 @@
 """Test tree functions."""
 
+import functools
 import itertools
 import math
 import pickle
@@ -17,7 +18,7 @@ from sklearn.utils import check_array
 
 import shap
 from shap.explainers._explainer import Explanation
-from shap.explainers._tree import SingleTree
+from shap.explainers._tree import MAX_CATEGORY_CODE, SingleTree
 from shap.utils._exceptions import InvalidModelError
 
 
@@ -270,7 +271,7 @@ def test_pyspark_classifier_decision_tree(configure_pyspark_python):
             diffs = expected_values + shap_values.sum(1) - predictions.class1
             assert np.max(np.abs(diffs)) < 1e-4, "SHAP values don't sum to model output for class0!"
         else:
-            normalizedPredictions = (predictions.T / predictions.sum(1)).T
+            normalizedPredictions = (predictions.T / predictions.sum(axis=1)).T
             diffs = expected_values[0] + shap_values[:, :, 0].sum(1) - normalizedPredictions.class0
             assert np.max(np.abs(diffs)) < 1e-4, "SHAP values don't sum to model output for class0!" + model
             diffs = expected_values[1] + shap_values[:, :, 1].sum(1) - normalizedPredictions.class1
@@ -494,6 +495,28 @@ def test_lightgbm_nonsklearn_api_regressor():
     _common_lightgbm_nonsklearn_api(dataset=shap.datasets.adult(), params=params, validation=validation)
 
 
+@pytest.mark.parametrize("n_classes", [1, 2, 3])
+def test_lightgbm_sparse_input(n_classes):
+    """LightGBM returns sparse SHAP values for sparse input, and one matrix per class for multiclass models."""
+    lightgbm = pytest.importorskip("lightgbm")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4)).round(1)
+    X[rng.random(X.shape) < 0.4] = 0.0
+    y = X[:, 0] + np.where(X[:, 1] == 0, 3.0, -1.0)
+    x_sparse = scipy.sparse.csr_matrix(X)
+    if n_classes == 1:
+        model = lightgbm.LGBMRegressor(n_estimators=10, verbose=-1).fit(x_sparse, y)
+    else:
+        labels = np.digitize(y, np.quantile(y, np.linspace(0, 1, n_classes + 1)[1:-1]))
+        model = lightgbm.LGBMClassifier(n_estimators=10, verbose=-1).fit(x_sparse, labels)
+
+    explainer = shap.TreeExplainer(model)
+    explanation = explainer(x_sparse)
+    assert isinstance(explanation.values, np.ndarray)
+    np.testing.assert_allclose(explanation.values, explainer(X).values)
+    np.testing.assert_allclose(explainer(x_sparse, interactions=True).values, explainer(X, interactions=True).values)
+
+
 def test_gpboost():
     gpboost = pytest.importorskip("gpboost")
     # train gpboost model
@@ -684,6 +707,11 @@ def test_provided_background_tree_path_dependent():
     shap_values = explainer.shap_values(X)
     diffs = explainer.expected_value + shap_values.sum(axis=1) - pred_scores
     assert np.max(np.abs(diffs)) < 1e-4, "SHAP values don't sum to model output!"
+    assert np.abs(explainer.expected_value - pred_scores.mean()) < 1e-6, "Bad expected_value!"
+
+    # the interaction values also use the background data, and keep its expected_value
+    interaction_values = explainer.shap_interaction_values(X)
+    np.testing.assert_allclose(interaction_values.sum(axis=2), shap_values, atol=1e-5)
     assert np.abs(explainer.expected_value - pred_scores.mean()) < 1e-6, "Bad expected_value!"
 
 
@@ -2581,6 +2609,7 @@ def test_tree_explainer_with_lightgbm_regressor():
     assert np.abs(shap_values.sum(1) + explainer.expected_value - predictions).max() < 1e-4
 
 
+@pytest.mark.filterwarnings("error:LightGBM binary classifier")
 def test_tree_explainer_with_lightgbm_classifier():
     """Test TreeExplainer with LightGBM classifier."""
     lightgbm = pytest.importorskip("lightgbm")
@@ -3001,6 +3030,264 @@ def test_nullable_pandas_dtype():
     assert not np.any(np.isnan(sv[~np.isnan(X_test.to_numpy(dtype=float, na_value=np.nan)).any(axis=1)]))
 
 
+@pytest.mark.parametrize("feature_perturbation", ["interventional", "tree_path_dependent"])
+def test_tree_explainer_with_sparse_background(feature_perturbation):
+    """A sparse background gives the same SHAP values as the same background in a dense array."""
+    X, y = sklearn.datasets.make_regression(n_samples=100, n_features=3, random_state=0)
+    model = DecisionTreeRegressor(max_depth=3, random_state=0).fit(X, y)
+    dense = shap.TreeExplainer(model, X[:20], feature_perturbation=feature_perturbation)
+    sparse = shap.TreeExplainer(model, scipy.sparse.csr_matrix(X[:20]), feature_perturbation=feature_perturbation)
+    np.testing.assert_allclose(sparse.shap_values(X[20:]), dense.shap_values(X[20:]))
+
+
+@pytest.mark.parametrize("n_outputs", [1, 3])
+@pytest.mark.parametrize("interactions", [False, True])
+def test_quadrature_matches_original(n_outputs, interactions):
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(100, 4))
+    y = rng.normal(size=(100, n_outputs))
+    model = DecisionTreeRegressor(max_depth=6, random_state=0).fit(X, y[:, 0] if n_outputs == 1 else y)
+    rows = X[:10].copy()
+    rows[0, 0] = np.nan
+    original = shap.TreeExplainer(model)
+    quadrature = shap.TreeExplainer(model, enable_experimental=True)
+
+    expected = original(rows, interactions=interactions)
+    actual = quadrature(rows, interactions=interactions)
+    np.testing.assert_allclose(actual.values, expected.values, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(actual.base_values, expected.base_values, atol=1e-12, rtol=1e-12)
+
+
+@pytest.mark.parametrize("interactions", [False, True])
+def test_quadrature_dispatch(interactions, monkeypatch):
+    X = np.array([[0.0], [1.0]])
+    model = DecisionTreeRegressor(max_depth=1, random_state=0).fit(X, X[:, 0])
+    calls = []
+    dense_tree_shap = shap.explainers._tree._cext.dense_tree_shap
+
+    def record_dispatch(*args):
+        calls.append(args[-1])
+        return dense_tree_shap(*args)
+
+    monkeypatch.setattr(shap.explainers._tree._cext, "dense_tree_shap", record_dispatch)
+    shap.TreeExplainer(model)(X, interactions=interactions)
+    shap.TreeExplainer(model, enable_experimental=True)(X, interactions=interactions)
+    assert calls == [False, True]
+
+
+@pytest.mark.parametrize("interactions", [False, True])
+def test_quadrature_legacy_pickle_defaults_to_original(interactions):
+    X = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
+    model = DecisionTreeRegressor(max_depth=2, random_state=0).fit(X, X[:, 0] + 2 * X[:, 1])
+    explainer = shap.TreeExplainer(model)
+    expected = explainer(X, interactions=interactions)
+
+    # Older pickles have no experimental flag, and restoring skips __init__.
+    del explainer.enable_experimental
+    restored = pickle.loads(pickle.dumps(explainer))
+    actual = restored(X, interactions=interactions)
+    np.testing.assert_array_equal(actual.values, expected.values)
+    np.testing.assert_array_equal(actual.base_values, expected.base_values)
+
+
+@pytest.mark.parametrize("depth", [50, 80])
+@pytest.mark.parametrize("interactions", [False, True])
+def test_quadrature_deep_tree_stability(depth, interactions):
+    # An AND chain has depth d but only 2d + 1 nodes. Each feature independently
+    # takes its hot branch with probability 1/2; only the final leaf has value 1.
+    nodes = 2 * depth + 1
+    left = np.full(nodes, -1, dtype=np.int32)
+    right = left.copy()
+    left[:depth] = np.arange(depth, 2 * depth)
+    right[:depth] = np.arange(1, depth + 1)
+    right[depth - 1] = 2 * depth
+    features = np.full(nodes, -1, dtype=np.int32)
+    features[:depth] = np.arange(depth)
+    cover = np.empty(nodes)
+    cover[:depth] = np.exp2(-np.arange(depth, dtype=float))
+    cover[depth : 2 * depth] = cover[:depth] / 2
+    cover[-1] = cover[depth - 1] / 2
+    values = np.zeros((nodes, 1))
+    values[-1] = 1
+    tree = {
+        "children_left": left,
+        "children_right": right,
+        "children_default": right,
+        "features": features,
+        "thresholds": np.zeros(nodes),
+        "values": values,
+        "node_sample_weight": cover,
+    }
+    explainer = shap.TreeExplainer({"trees": [tree]}, enable_experimental=True)
+    X = np.ones((3, depth))
+    X[1] = -1
+    X[2] = np.nan  # Missing values follow the hot branch.
+    result = explainer(X, interactions=interactions)
+    baseline = 2.0**-depth
+    # Symmetry determines each attribution, independently of legacy Tree SHAP.
+    expected = np.broadcast_to(np.array([1 - baseline, -baseline, 1 - baseline])[:, None] / depth, X.shape)
+    actual = result.values.sum(axis=2) if interactions else result.values
+    assert np.isfinite(result.values).all()
+    np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(result.base_values, baseline, rtol=1e-14, atol=0)
+    np.testing.assert_allclose(actual.sum(axis=1) + result.base_values, [1, 0, 1], rtol=0, atol=1e-13)
+    if interactions:
+        np.testing.assert_allclose(result.values, result.values.swapaxes(1, 2), rtol=0, atol=1e-15)
+
+
+@pytest.mark.parametrize("n_outputs", [1, 3])
+@pytest.mark.parametrize("interactions", [False, True])
+def test_quadrature_repeated_features(n_outputs, interactions):
+    # Six distinct features require three quadrature points.
+    # Features 0 and 1 repeat on the chain for both scalar and vector leaves.
+    depth = 8
+    nodes = 2 * depth + 1
+    left = np.full(nodes, -1, dtype=np.int32)
+    right = left.copy()
+    left[:depth] = np.arange(depth, 2 * depth)
+    right[:depth] = np.arange(1, depth + 1)
+    right[depth - 1] = 2 * depth
+    features = np.full(nodes, -1, dtype=np.int32)
+    features[:depth] = [0, 1, 2, 0, 3, 4, 1, 5]
+    thresholds = np.zeros(nodes)
+    thresholds[[3, 6]] = 0.5
+    cover = np.empty(nodes)
+    cover[:depth] = np.exp2(-np.arange(depth, dtype=float))
+    cover[depth : 2 * depth] = cover[:depth] / 2
+    cover[-1] = cover[depth - 1] / 2
+    rng = np.random.default_rng(123)
+    tree = {
+        "children_left": left,
+        "children_right": right,
+        "children_default": left,
+        "features": features,
+        "thresholds": thresholds,
+        "values": rng.normal(size=(nodes, n_outputs)),
+        "node_sample_weight": cover,
+    }
+    model = {"trees": [tree]}
+    rows = rng.uniform(-1, 1, size=(24, 6))
+    rows[0] = 1
+    rows[1] = -1  # Repeated features remain cold; other descendants still matter.
+    rows[2] = 0.25  # A previously hot feature becomes cold at its repeated split.
+    rows[3] = np.nan
+    original = shap.TreeExplainer(model)(rows, interactions=interactions)
+    actual = shap.TreeExplainer(model, enable_experimental=True)(rows, interactions=interactions)
+    np.testing.assert_allclose(actual.values, original.values, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(actual.base_values, original.base_values, atol=1e-12, rtol=1e-12)
+    # Repeated calls and row order must not change the attributions.
+    explainer = shap.TreeExplainer(model, enable_experimental=True)
+    explainer(rows, interactions=interactions)
+    repeated = explainer(rows[::-1], interactions=interactions)
+    np.testing.assert_allclose(repeated.values, actual.values[::-1], atol=1e-12, rtol=1e-12)
+
+
+@pytest.mark.parametrize("with_background", [False, True])
+def test_quadrature_preserves_approximate(with_background):
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(50, 3))
+    model = DecisionTreeRegressor(max_depth=4, random_state=0).fit(X, X[:, 0] * X[:, 1])
+    background = X if with_background else None
+    expected = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent").shap_values(
+        X[:5], approximate=True
+    )
+    actual = shap.TreeExplainer(
+        model, background, feature_perturbation="tree_path_dependent", enable_experimental=True
+    ).shap_values(X[:5], approximate=True)
+    np.testing.assert_array_equal(actual, expected)
+
+
+def _brute_force_interventional(predict, x, background):
+    """Average exact Shapley values of each fixed-reference game."""
+    M = len(x)
+    phi = np.zeros(M)
+    for r in background:
+        for i in range(M):
+            others = [j for j in range(M) if j != i]
+            for k in range(M):
+                weight = math.factorial(k) * math.factorial(M - k - 1) / math.factorial(M)
+                for subset in itertools.combinations(others, k):
+                    z = r.copy()
+                    z[list(subset)] = x[list(subset)]
+                    without = predict(z[None])[0]
+                    z[i] = x[i]
+                    phi[i] += weight * (predict(z[None])[0] - without)
+    return phi / len(background)
+
+
+# The large tree with few references uses the traversal; the small tree uses decision patterns.
+@pytest.mark.parametrize("max_depth,n_background", [(8, 6), (3, 12)])
+def test_experimental_interventional_matches_brute_force(max_depth, n_background):
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4))
+    # Repeated features along paths exercise source reuse at later splits.
+    model = DecisionTreeRegressor(max_depth=max_depth, random_state=0).fit(X, X[:, 0] * X[:, 1] + np.sin(3 * X[:, 0]))
+    background = X[:n_background]
+    rows = np.vstack([X[50:53], background[:1]])
+    explainer = shap.TreeExplainer(model, background, feature_perturbation="interventional", enable_experimental=True)
+    explanation = explainer(rows)
+    expected = np.array([_brute_force_interventional(model.predict, x, background) for x in rows])
+    np.testing.assert_allclose(explanation.values, expected, atol=1e-12)
+    np.testing.assert_allclose(explanation.base_values, model.predict(background).mean(), atol=1e-12)
+
+
+@pytest.mark.parametrize("n_outputs", [1, 3])
+def test_experimental_interventional_matches_original(n_outputs):
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 5))
+    y = np.c_[X[:, 0] * X[:, 1], X[:, 2], X[:, 3] - X[:, 0]][:, :n_outputs]
+    model = DecisionTreeRegressor(max_depth=6, random_state=0).fit(X, y[:, 0] if n_outputs == 1 else y)
+    background = X[:20]
+    rows = X[100:110].copy()
+    rows[0, 0] = np.nan
+    background = background.copy()
+    background[1, 1] = np.nan
+    original = shap.TreeExplainer(model, background, feature_perturbation="interventional")
+    experimental = shap.TreeExplainer(
+        model, background, feature_perturbation="interventional", enable_experimental=True
+    )
+    expected, actual = original(rows), experimental(rows)
+    # The original implementation stores node values in float32.
+    np.testing.assert_allclose(actual.values, expected.values, atol=1e-6)
+    np.testing.assert_allclose(actual.base_values, expected.base_values, atol=1e-6)
+
+
+def test_experimental_interventional_deep_tree_few_features():
+    # Deeper than 16 splits, but only three distinct features per path, so decision
+    # patterns still apply.
+    rng = np.random.default_rng(0)
+    X = rng.uniform(-1, 1, size=(4000, 3))
+    y = np.sin(8 * X[:, 0]) + X[:, 1] * X[:, 2] + 0.1 * rng.normal(size=len(X))
+    model = DecisionTreeRegressor(max_depth=24, min_samples_leaf=5, random_state=0).fit(X, y)
+    background, rows = X[:100], X[100:200]
+    assert model.get_depth() > 16
+    # The dispatch rule picks patterns for this tree and these batch sizes.
+    assert np.sqrt(model.get_n_leaves()) * (1.5 / len(background) + 0.5 / len(rows)) <= 1
+    original = shap.TreeExplainer(model, background, feature_perturbation="interventional")
+    experimental = shap.TreeExplainer(
+        model, background, feature_perturbation="interventional", enable_experimental=True
+    )
+    expected, actual = original(rows), experimental(rows)
+    np.testing.assert_allclose(actual.values, expected.values, atol=1e-6)
+    np.testing.assert_allclose(actual.base_values, expected.base_values, atol=1e-6)
+
+
+def test_experimental_interventional_probability_output():
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4))
+    model = GradientBoostingClassifier(n_estimators=10, max_depth=3, random_state=0).fit(X, X[:, 0] + X[:, 1] > 0)
+    original = shap.TreeExplainer(model, X[:20], feature_perturbation="interventional", model_output="probability")
+    experimental = shap.TreeExplainer(
+        model, X[:20], feature_perturbation="interventional", model_output="probability", enable_experimental=True
+    )
+    expected, actual = original(X[100:105]), experimental(X[100:105])
+    np.testing.assert_allclose(actual.values, expected.values, atol=1e-6)
+    np.testing.assert_allclose(actual.base_values, expected.base_values, atol=1e-6)
+    np.testing.assert_allclose(
+        actual.values.sum(1) + actual.base_values, model.predict_proba(X[100:105])[:, 1], atol=1e-10
+    )
+
+
 def test_tree_explainer_with_sparse_input():
     """Test if TreeExplainer correctly handles sparse matrix input
     by converting it to a dense numpy array.
@@ -3026,6 +3313,41 @@ def test_tree_explainer_with_sparse_input():
 
         actual_output = raw_predictions[:, class_idx]
         np.testing.assert_allclose(reconstructed_output, actual_output, atol=1e-5)
+
+
+def test_tree_explainer_with_sparse_input_xgboost():
+    """XGBoost reads an entry that a sparse matrix does not store as missing, and a stored 0 as 0."""
+    xgboost = pytest.importorskip("xgboost")
+    treelite = pytest.importorskip("treelite")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4)).round(1)
+    X[rng.random(X.shape) < 0.4] = 0.0
+    y = X[:, 0] + np.where(X[:, 1] == 0, 3.0, -1.0)
+    x_sparse = scipy.sparse.csr_matrix(X)
+    model = xgboost.XGBRegressor(n_estimators=10, max_depth=3).fit(x_sparse, y)
+
+    # The same matrix, except that the first 100 rows also store their zeros
+    x_stored_zeros = x_sparse.copy()
+    x_stored_zeros[:100] = X[:100]
+    assert not np.allclose(model.predict(x_stored_zeros), model.predict(x_sparse))
+
+    # A COO matrix that stores every entry twice, as two halves. XGBoost sums them.
+    coo = x_sparse.tocoo()
+    x_duplicates = scipy.sparse.coo_matrix(
+        (coo.data.repeat(2) / 2, (coo.row.repeat(2), coo.col.repeat(2))), shape=X.shape
+    )
+
+    # With background data, dense or sparse, shap runs its own algorithm on the sparse input.
+    # Treelite reads the sparse input as XGBoost does, so the converted model must give the same results.
+    for explained_model in [model, treelite.frontend.from_xgboost(model.get_booster())]:
+        for background in [X[:50], x_sparse[:50]]:
+            explainer = shap.TreeExplainer(explained_model, background)
+            np.testing.assert_allclose(explainer.expected_value, model.predict(background).mean(), atol=1e-4)
+            for x in [x_sparse, x_stored_zeros, x_duplicates]:
+                explanation = explainer(x)
+                np.testing.assert_allclose(
+                    explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
+                )
 
 
 def test_treelite_regressor():
@@ -3091,6 +3413,37 @@ def test_treelite_xgboost_float32_threshold_precision(fraction):
     np.testing.assert_allclose(actual.base_values + actual.values.sum(axis=1), predictions)
     np.testing.assert_allclose(actual.base_values, expected.base_values)
     np.testing.assert_allclose(actual.values, expected.values)
+
+
+@pytest.mark.parametrize("as_frame", [False, True])
+@pytest.mark.parametrize("model_class", [DecisionTreeRegressor, RandomForestClassifier])
+def test_interventional_background_uses_model_input_dtype(model_class, as_frame):
+    """The background must be routed in the model's input dtype, as X is.
+
+    scikit-learn casts its input to float32 before comparing it with a threshold.
+    In this test, the split threshold is t = float32(0.7) = 0.6999999881, the
+    midpoint of the two training points. The background row is the float64 value
+    0.7 = 0.69999999999999996, which lies 1.2e-8 above t. scikit-learn rounds it
+    to t, finds t <= t and sends it left. Compared in float64,
+    0.69999999999999996 > t, so without the cast shap sends it right.
+
+    Explaining the background row with itself makes every feature a null player,
+    so all SHAP values must be 0.
+    """
+    t = float(np.float32(0.7))
+    X_train = np.array([[t - 0.0625], [t + 0.0625]], dtype=np.float32)  # midpoint t
+    kwargs = {"n_estimators": 1, "bootstrap": False} if model_class is RandomForestClassifier else {}
+    model = model_class(random_state=0, **kwargs).fit(X_train, [0, 1])
+    estimator = model.estimators_[0] if model_class is RandomForestClassifier else model
+    assert estimator.tree_.threshold[0] == t
+
+    background = np.array([[0.7]], dtype=np.float64)
+    if as_frame:
+        background = pd.DataFrame(background, columns=["a"])
+
+    explainer = shap.TreeExplainer(model, data=background, feature_perturbation="interventional")
+    sv = explainer(background, check_additivity=False)
+    np.testing.assert_array_equal(sv.values, 0)
 
 
 def test_treelite_binary_classifier():
@@ -3195,6 +3548,158 @@ def test_treelite_lightgbm_categorical_split():
 
     sv = shap.TreeExplainer(tl_model)(X_test)
     np.testing.assert_allclose(sv.base_values + sv.values.sum(axis=1), predictions, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("use_treelite", [False, True])
+@pytest.mark.parametrize("library", ["lightgbm", "xgboost"])
+def test_categorical_splits_on_codes_0_to_52(library, use_treelite):
+    """SHAP values are exact for categorical splits on the category codes 0 to 52."""
+    rng = np.random.default_rng(0)
+    n_categories = MAX_CATEGORY_CODE + 1
+    X = rng.normal(size=(3000, 4))
+    X[:, 2] = rng.integers(0, n_categories, size=3000)
+    effect = rng.normal(scale=2.0, size=n_categories)
+    effect[[0, MAX_CATEGORY_CODE]] = [-8.0, 8.0]  # so that the splits use the lowest and highest codes
+    y = effect[X[:, 2].astype(int)] * (1 + 0.5 * X[:, 0]) + X[:, 1]
+    X_explain, background = X[: n_categories + 1].copy(), X[-12:]
+    X_explain[:, 2] = [*range(n_categories), np.nan]
+
+    if library == "lightgbm":
+        lightgbm = pytest.importorskip("lightgbm")
+        model = lightgbm.LGBMRegressor(
+            n_estimators=20, num_leaves=8, min_data_per_group=5, max_cat_threshold=64, verbose=-1
+        )
+        model.fit(X, y, categorical_feature=[2])
+        predict = functools.partial(model.predict, raw_score=True)
+        native = model.predict(X_explain, pred_contrib=True)[:, :-1]
+    else:
+        xgboost = pytest.importorskip("xgboost")
+        model = xgboost.XGBRegressor(
+            n_estimators=20, max_depth=3, enable_categorical=True, feature_types=["q", "q", "c", "q"]
+        )
+        model.fit(X, y)
+        predict = functools.partial(model.predict, output_margin=True)
+        native = model.get_booster().predict(xgboost.DMatrix(X_explain), pred_contribs=True)[:, :-1]
+    if use_treelite:
+        treelite = pytest.importorskip("treelite", minversion="4.0")
+        if library == "lightgbm":
+            model = treelite.frontend.from_lightgbm(model.booster_)
+        else:
+            model = treelite.frontend.from_xgboost(model.get_booster())
+
+    explainer = shap.TreeExplainer(model, background, feature_perturbation="interventional")
+    # Category 0 adds 0.5 to a split's threshold, and category 52 adds 2 ** 51.
+    thresholds = explainer.model.thresholds[explainer.model.threshold_types > 0]
+    assert (thresholds % 1 == 0.5).any() and (thresholds >= 2 ** (MAX_CATEGORY_CODE - 1)).any()
+
+    exact = shap.ExactExplainer(predict, shap.maskers.Independent(background, max_samples=len(background)))
+    exact_values = exact(X_explain).values
+
+    for enable_experimental in [False, True]:
+        explainer = shap.TreeExplainer(model, background, enable_experimental=enable_experimental)
+        np.testing.assert_allclose(explainer(X_explain).values, exact_values, atol=1e-5)
+
+        # Path-dependent values match the library's own SHAP values. shap computes the interactions
+        # (except for XGBoost models), and for TreeLite models also the SHAP values.
+        explainer = shap.TreeExplainer(model, enable_experimental=enable_experimental)
+        np.testing.assert_allclose(explainer(X_explain).values, native, atol=1e-5)
+        interactions = explainer(X_explain, interactions=True).values
+        np.testing.assert_allclose(interactions.sum(axis=2), native, atol=1e-5)
+
+
+@pytest.mark.parametrize("library", ["lightgbm", "xgboost"])
+def test_interventional_categorical_codes_above_52_raise(library):
+    X = np.repeat(np.arange(60.0), 10)[:, None]
+    y = (X[:, 0] == MAX_CATEGORY_CODE + 1).astype(float)
+    if library == "lightgbm":
+        lightgbm = pytest.importorskip("lightgbm")
+        model = lightgbm.LGBMRegressor(n_estimators=2, min_data_per_group=5, min_child_samples=5, verbose=-1)
+        model.fit(X, y, categorical_feature=[0])
+    else:
+        xgboost = pytest.importorskip("xgboost")
+        model = xgboost.XGBRegressor(n_estimators=2, enable_categorical=True, feature_types=["c"])
+        model.fit(X, y)
+
+    with pytest.raises(NotImplementedError, match=f"above {MAX_CATEGORY_CODE}"):
+        shap.TreeExplainer(model, X[:10], feature_perturbation="interventional")
+
+
+def test_pandas_categorical_column_with_non_code_categories_raises():
+    xgboost = pytest.importorskip("xgboost")
+    X = pd.DataFrame({"c": pd.Categorical(np.repeat([10, 20, 30], 20))})
+    y = np.repeat([1.0, 2.0, 3.0], 20)
+    model = xgboost.XGBRegressor(n_estimators=2, enable_categorical=True).fit(X, y)
+
+    for explainer_class in [shap.TreeExplainer, shap.Explainer]:
+        with pytest.raises(NotImplementedError, match="Pandas categorical columns"):
+            explainer_class(model, X)
+
+
+def test_xgboost_custom_missing_value_raises():
+    xgboost = pytest.importorskip("xgboost")
+    X = np.repeat([0.0, 1.0, 2.0], 20)[:, None]
+    y = np.repeat([1.0, 2.0, 3.0], 20)
+    model = xgboost.XGBRegressor(n_estimators=2, missing=0.0).fit(X, y)
+
+    with pytest.raises(NotImplementedError, match="built with missing=0.0"):
+        shap.TreeExplainer(model, X)
+
+
+def test_many_categories_are_supported_via_lightgbm_native_implementation():
+    lightgbm = pytest.importorskip("lightgbm")
+    X = np.repeat(np.arange(57.0), 10)[:, None]
+    y = (X[:, 0] > MAX_CATEGORY_CODE).astype(float)
+    model = lightgbm.LGBMRegressor(n_estimators=5, verbose=-1)
+    model.fit(X, y, categorical_feature=[0])
+
+    explainer = shap.TreeExplainer(model)
+    explanation = explainer(X)
+    prediction = model.predict(X, raw_score=True)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, prediction, atol=1e-5)
+
+
+def test_many_categories_are_supported_via_xgboost_native_implementation():
+    xgboost = pytest.importorskip("xgboost")
+    X = np.repeat(np.arange(1080.0), 10)[:, None]
+    y = (X[:, 0] >= 1075).astype(float)
+    model = xgboost.XGBRegressor(n_estimators=5, enable_categorical=True, feature_types=["c"])
+    model.fit(X, y)
+
+    explainer = shap.TreeExplainer(model)
+    explanation = explainer(X)
+    prediction = model.predict(X, output_margin=True)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, prediction, atol=1e-5)
+
+
+@pytest.mark.parametrize(("library", "use_background"), [("lightgbm", True), ("xgboost", True), ("xgboost", False)])
+def test_approximate_shap_values_with_categorical_splits(library, use_background):
+    """Saabas values (approximate=True) follow categorical splits, so they add up to the model output."""
+    rng = np.random.default_rng(0)
+    n_categories = MAX_CATEGORY_CODE + 1
+    X = rng.normal(size=(3000, 3))
+    X[:, 1] = rng.integers(0, n_categories, size=3000)
+    y = rng.normal(scale=3.0, size=n_categories)[X[:, 1].astype(int)] * (1 + 0.5 * X[:, 0]) + X[:, 2]
+    X_explain = X[: n_categories + 1].copy()
+    X_explain[:, 1] = [*range(n_categories), np.nan]
+    if library == "lightgbm":
+        lightgbm = pytest.importorskip("lightgbm")
+        model = lightgbm.LGBMRegressor(
+            n_estimators=20, num_leaves=8, min_data_per_group=5, max_cat_threshold=64, verbose=-1
+        )
+        model.fit(X, y, categorical_feature=[1])
+        prediction = model.predict(X_explain, raw_score=True)
+    else:
+        xgboost = pytest.importorskip("xgboost")
+        model = xgboost.XGBRegressor(
+            n_estimators=20, max_depth=3, enable_categorical=True, feature_types=["q", "c", "q"]
+        )
+        model.fit(X, y)
+        prediction = model.predict(X_explain, output_margin=True)
+
+    background = X[-50:] if use_background else None
+    explainer = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent")
+    explanation = explainer(X_explain, approximate=True)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, prediction, atol=1e-5)
 
 
 def test_treelite_xgboost_multiple_targets():
