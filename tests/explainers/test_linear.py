@@ -309,5 +309,6 @@ def test_dataframe_columns_matched_by_name(feature_perturbation):
     np.testing.assert_allclose(explanation.values, expected)
     np.testing.assert_array_equal(explanation.data, X_reordered.to_numpy())
     assert explanation.feature_names == ["c", "a", "b"]
+    assert explanation.compute_time is not None
     if feature_perturbation == "interventional":  # a single row can't be explained otherwise
         np.testing.assert_allclose(explainer.shap_values(X_reordered.iloc[1]), expected[1])

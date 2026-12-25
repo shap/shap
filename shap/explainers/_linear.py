@@ -371,7 +371,11 @@ class LinearExplainer(Explainer):
             X, input_order = align_to_background(args[0], getattr(self.masker, "background_columns", None))
             args = (X,)
         explanation: Any = super().__call__(*args, **kwargs)
-        return explanation if input_order is None else explanation[:, input_order]
+        if input_order is None:
+            return explanation
+        reordered = explanation[:, input_order]
+        reordered.compute_time = explanation.compute_time  # slicing drops it
+        return reordered
 
     def explain_row(
         self,
