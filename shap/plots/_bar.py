@@ -274,7 +274,9 @@ def bar(
         )
 
     # draw the yticks (the 1e-8 is so matplotlib 3.3 doesn't try and collapse the ticks)
-    ax.set_yticks(list(y_pos) + list(y_pos + 1e-8), yticklabels + [t.split("=")[-1] for t in yticklabels], fontsize=13)
+    # NB: matplotlib < 3.5 doesn't accept labels in set_yticks, so set them separately (see shap/shap#3673).
+    ax.set_yticks(list(y_pos) + list(y_pos + 1e-8))
+    ax.set_yticklabels(yticklabels + [t.split("=")[-1] for t in yticklabels], fontsize=13)
 
     xlen = ax.get_xlim()[1] - ax.get_xlim()[0]
     # xticks = ax.get_xticks()
