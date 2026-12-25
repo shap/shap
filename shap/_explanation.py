@@ -506,35 +506,54 @@ class Explanation(metaclass=MetaExplanation):
                     if len(output_names_dims) == 1:
                         t = np.argwhere(np.array(self.output_names) == t)[0][0]
                     elif len(output_names_dims) == 2:
-                        new_values = []
-                        new_base_values = []
-                        new_data = []
-                        new_self = copy.deepcopy(self)
-                        for i, v in enumerate(self.values):
-                            for j, s in enumerate(self.output_names[i]):
-                                if s == t:
-                                    new_values.append(np.array(v[:, j]))
-                                    new_data.append(np.array(self.data[i]))
-                                    new_base_values.append(self.base_values[i][j])
+                        # (instance, output) pairs with this output name; it can be missing in some instances
+                        matches = [
+                            (i, j) for i, names in enumerate(self.output_names) for j, s in enumerate(names) if s == t
+                        ]
+                        rows = [i for i, _ in matches]
+
+                        def take(field):
+                            """Select the matching instances, and their output if the field has an output axis."""
+                            if field is None:
+                                return None
+                            return np.array(
+                                [
+                                    field[i][..., j] if np.ndim(field[i]) == np.ndim(self.values[i]) else field[i]
+                                    for i, j in matches
+                                ]
+                            )
+
+                        feature_names = self.feature_names
+                        if len(_compute_shape(feature_names)) == 2:
+                            feature_names = [feature_names[i] for i in rows]
 
                         new_self = Explanation(
-                            np.array(new_values),
-                            base_values=np.array(new_base_values),
-                            data=np.array(new_data),
-                            display_data=self.display_data,
-                            instance_names=self.instance_names,
-                            feature_names=self.feature_names,
+                            take(self.values),
+                            base_values=np.array([self.base_values[i][j] for i, j in matches]),
+                            data=take(self.data),
+                            display_data=take(self.display_data),
+                            instance_names=None
+                            if self.instance_names is None
+                            else [self.instance_names[i] for i in rows],
+                            feature_names=feature_names,
                             output_names=t,
                             output_indexes=self.output_indexes,
-                            lower_bounds=self.lower_bounds,
-                            upper_bounds=self.upper_bounds,
-                            error_std=self.error_std,
-                            main_effects=self.main_effects,
+                            lower_bounds=take(self.lower_bounds),
+                            upper_bounds=take(self.upper_bounds),
+                            error_std=take(self.error_std),
+                            main_effects=take(self.main_effects),
                             hierarchical_values=self.hierarchical_values,
                             clustering=self.clustering,
                         )
                         new_self.op_history = copy.copy(self.op_history)
                         consumed.append(idx)
+                        if rows != list(range(len(self.values))) and item[0] is not Ellipsis:
+                            # the instance index refers to the original instances, not to the matching ones
+                            selected = np.arange(len(self.values))[item[0]]
+                            kept = [k for i in np.atleast_1d(selected) for k, row in enumerate(rows) if row == i]
+                            if np.ndim(selected) == 0 and not kept:
+                                raise IndexError(f"Instance {selected} has no output named {t!r}!")
+                            item = (kept[0] if np.ndim(selected) == 0 else kept, *item[1:])
                         # new_self = copy.deepcopy(self)
                         # new_self.values = np.array(new_values)
                         # new_self.base_values = np.array(new_base_values)
@@ -647,8 +666,7 @@ class Explanation(metaclass=MetaExplanation):
         return self._apply_binary_operator(other, operator.sub, "__sub__")
 
     def __rsub__(self, other: Explanation | npt.NDArray[Any] | float | int) -> Explanation:  # type: ignore[misc]
-        # other - self: the operands are passed to binary_op as (self, other)
-        return self._apply_binary_operator(other, lambda x, y: y - x, "__rsub__")
+        return self._apply_binary_operator(other, operator.sub, "__sub__")
 
     def __mul__(self, other: Explanation | npt.NDArray[Any] | float | int) -> Explanation:
         return self._apply_binary_operator(other, operator.mul, "__mul__")
