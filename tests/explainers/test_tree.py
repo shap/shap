@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 import scipy.sparse
 import sklearn
+import sklearn.dummy
 import sklearn.pipeline
 from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor, RandomForestClassifier
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
@@ -1184,6 +1185,76 @@ class TestExplainerSklearn:
         clf.fit(*shap.datasets.adult())
         with pytest.raises(InvalidModelError):
             shap.TreeExplainer(clf)
+
+    @pytest.mark.parametrize("feature_perturbation", ["tree_path_dependent", "interventional"])
+    def test_gradient_boosting_classifier_multiclass(self, feature_perturbation):
+        X, y = shap.datasets.iris()
+        clf = sklearn.ensemble.GradientBoostingClassifier(n_estimators=10, max_depth=3, random_state=0)
+        clf.fit(X, y)
+        background = X.iloc[:50] if feature_perturbation == "interventional" else None
+        explainer = shap.TreeExplainer(clf, background, feature_perturbation=feature_perturbation)
+
+        explanation = explainer(X)
+        num_classes = 3
+        assert explanation.values.shape == (*X.shape, num_classes)
+        assert explanation.base_values.shape == (len(X), num_classes)
+
+        # the SHAP values of each class sum to that class's raw score
+        predicted = clf.decision_function(X)
+        assert np.allclose(explanation.values.sum(1) + explanation.base_values, predicted, atol=1e-4)
+
+        if feature_perturbation == "tree_path_dependent":
+            interaction_values = explainer.shap_interaction_values(X.iloc[:10])
+            assert interaction_values.shape == (10, X.shape[1], X.shape[1], num_classes)
+            assert np.allclose(
+                interaction_values.sum(axis=(1, 2)) + explainer.expected_value, predicted[:10], atol=1e-4
+            )
+
+    @pytest.mark.parametrize(
+        "init",
+        [
+            None,
+            "zero",
+            sklearn.dummy.DummyClassifier(strategy="uniform"),
+            sklearn.dummy.DummyClassifier(strategy="prior"),
+        ],
+    )
+    @pytest.mark.parametrize("feature_perturbation", ["tree_path_dependent", "interventional"])
+    def test_gradient_boosting_classifier_multiclass_init(self, init, feature_perturbation):
+        # The base value must be scikit-learn's initial raw score, whatever the init strategy is,
+        # with unbalanced (weighted) class priors
+        X, y = shap.datasets.iris()
+        sample_weight = np.where(y == 2, 1e-3, 1.0)
+        clf = sklearn.ensemble.GradientBoostingClassifier(n_estimators=5, max_depth=2, init=init, random_state=0)
+        clf.fit(X, y, sample_weight=sample_weight)
+
+        background = X.iloc[:50] if feature_perturbation == "interventional" else None
+        explanation = shap.TreeExplainer(clf, background, feature_perturbation=feature_perturbation)(X)
+        assert np.allclose(explanation.values.sum(1) + explanation.base_values, clf.decision_function(X), atol=1e-4)
+
+    def test_gradient_boosting_classifier_multiclass_tiny_class_weight(self):
+        # A class weight this small makes scikit-learn clip the prior probabilities when it computes the
+        # initial raw scores (the clipping bound differs between scikit-learn versions)
+        X, y = shap.datasets.iris()
+        sample_weight = np.where(y == 2, 1e-10, 1.0)
+        clf = sklearn.ensemble.GradientBoostingClassifier(n_estimators=5, max_depth=2, random_state=0)
+        clf.fit(X, y, sample_weight=sample_weight)
+
+        explanation = shap.TreeExplainer(clf)(X)
+        assert np.allclose(explanation.values.sum(1) + explanation.base_values, clf.decision_function(X), atol=1e-4)
+
+    def test_gradient_boosting_classifier_multiclass_stratified_init_not_supported(self):
+        X, y = shap.datasets.iris()
+        init = sklearn.dummy.DummyClassifier(strategy="stratified")
+        clf = sklearn.ensemble.GradientBoostingClassifier(n_estimators=5, init=init, random_state=0).fit(X, y)
+        with pytest.raises(InvalidModelError):
+            shap.TreeExplainer(clf)
+
+    def test_gradient_boosting_classifier_multiclass_probability_not_supported(self):
+        X, y = shap.datasets.iris()
+        clf = sklearn.ensemble.GradientBoostingClassifier(n_estimators=10, random_state=0).fit(X, y)
+        with pytest.raises(NotImplementedError, match='model_output="raw"'):
+            shap.TreeExplainer(clf, X.iloc[:50], model_output="probability")
 
     def test_single_row_gradient_boosting_classifier(self):
         X_train, X_test, Y_train, _ = sklearn.model_selection.train_test_split(
