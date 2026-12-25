@@ -12,7 +12,8 @@ from .. import explainers, links, maskers, models
 from .._explanation import Explanation
 from .._serializable import Deserializer, Serializable, Serializer
 from ..utils import safe_isinstance, show_progress
-from ..utils._exceptions import InvalidAlgorithmError
+from ..utils._exceptions import InvalidAlgorithmError, InvalidMaskerError
+from ..utils._legacy import Data
 from ..utils.transformers import is_transformers_lm
 
 if TYPE_CHECKING:
@@ -39,7 +40,9 @@ class Explainer(Serializable):
         model: Any,
         masker: Any = None,
         link: Callable[..., Any] = links.identity,
-        algorithm: Literal["auto", "permutation", "partition", "tree", "linear", "deep", "exact", "additive"] = "auto",
+        algorithm: Literal[
+            "auto", "permutation", "partition", "tree", "linear", "deep", "exact", "additive", "kernel"
+        ] = "auto",
         output_names: list[str] | None = None,
         feature_names: list[str] | list[list[str]] | None = None,
         linearize_link: bool = True,
@@ -74,7 +77,7 @@ class Explainer(Serializable):
             units. For more details on how link functions work see any overview of link functions for generalized
             linear models.
 
-        algorithm : "auto", "permutation", "partition", "tree", or "linear"
+        algorithm : "auto", "permutation", "partition", "tree", "linear", "deep", "exact", "additive", or "kernel"
             The algorithm used to estimate the Shapley values. There are many different algorithms that
             can be used to estimate the Shapley values (and the related value for constrained games), each
             of these algorithms have various tradeoffs and are preferable in different situations. By
@@ -297,6 +300,35 @@ class Explainer(Serializable):
                     link=self.link,
                     feature_names=self.feature_names,  # type: ignore[arg-type]
                     linearize_link=linearize_link,
+                    **kwargs,
+                )
+            elif algorithm == "kernel":
+                # KernelExplainer takes background data instead of a masker, "identity" or
+                # "logit" instead of a link function, and no linearize_link. GH #3996.
+                if isinstance(masker, (pd.DataFrame, pd.Series, np.ndarray, Data)) or scipy.sparse.issparse(masker):
+                    data = masker
+                elif isinstance(self.masker, maskers.Independent):
+                    data = self.masker.data
+                    if hasattr(self.masker, "feature_names"):
+                        data = pd.DataFrame(data, columns=self.masker.feature_names)
+                else:
+                    raise InvalidMaskerError(
+                        "algorithm='kernel' needs background data or a shap.maskers.Independent masker!"
+                    )
+                if self.link is links.identity:
+                    kernel_link = "identity"
+                elif self.link is links.logit:
+                    kernel_link = "logit"
+                else:
+                    raise TypeError("algorithm='kernel' only supports shap.links.identity and shap.links.logit!")
+
+                self.__class__ = explainers.KernelExplainer
+                explainers.KernelExplainer.__init__(  # type: ignore[call-arg]
+                    self,  # type: ignore[arg-type]
+                    self.model,
+                    data,
+                    link=kernel_link,
+                    feature_names=self.feature_names,  # type: ignore[arg-type]
                     **kwargs,
                 )
             else:
