@@ -280,3 +280,25 @@ def test_subsampling_warning_when_data_exceeds_max_samples(caplog):
     assert len(caplog.records) == 1
     assert "200" in caplog.records[0].message
     assert "max_samples=50" in caplog.records[0].message
+
+
+def test_tabular_mask_selects_only_the_requested_missing_values():
+    # A missing value on either side must not overwrite a selected number.
+    data = np.array([[2.0, np.nan], [4.0, 7.0]])
+    x = np.array([np.nan, 8.0])
+    masker = shap.maskers.Independent(data)
+    (masked,) = masker(np.array([False, True]), x)
+    np.testing.assert_array_equal(masked, [[2.0, 8.0], [4.0, 8.0]])
+    (masked,) = masker(np.array([True, False]), x)
+    np.testing.assert_array_equal(masked, [[np.nan, np.nan], [np.nan, 7.0]])
+
+
+def test_partition_missing_feature_contribution():
+    # The average background values are 3 and 6. A missing first feature
+    # contributes zero to the model instead of 3, so its effect is -3.
+    data = np.array([[2.0, 5.0], [4.0, 7.0]])
+    masker = shap.maskers.Partition(data, clustering="euclidean")
+    explainer = shap.PartitionExplainer(lambda rows: np.nansum(rows, axis=1), masker)
+    result = explainer(np.array([[np.nan, 8.0]]))
+    np.testing.assert_allclose(result.base_values, [9.0])
+    np.testing.assert_allclose(result.values, [[-3.0, 2.0]])
