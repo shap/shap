@@ -54,6 +54,7 @@ def beeswarm(
     plot_size: Literal["auto"] | float | tuple[float, float] | None = "auto",
     color_bar_label: str = labels["FEATURE_VALUE"],
     group_remaining_features: bool = True,
+    rng: np.random.Generator | np.random.SeedSequence | int | None = None,
 ):
     """Create a SHAP beeswarm plot, colored by feature values when they are provided.
 
@@ -95,6 +96,13 @@ def beeswarm(
         If there are more features than ``max_display``, then plot a row representing
         the sum of SHAP values of all remaining features. Default True.
 
+    rng : `numpy.random.Generator`, optional
+        Pseudorandom number generator state, used to arrange overlapping dots.
+        Pass a seed such as ``rng=0`` to get the same plot every time. When `rng`
+        is None, the legacy behavior of using global NumPy random state will be
+        used. Types other than `numpy.random.Generator` are passed to
+        `numpy.random.default_rng` to instantiate a ``Generator``.
+
     Returns
     -------
     ax: matplotlib Axes
@@ -106,6 +114,19 @@ def beeswarm(
     See `beeswarm plot examples <https://shap.readthedocs.io/en/latest/example_notebooks/api_examples/plots/beeswarm.html>`_.
 
     """
+    # handle randomization machinery in conformance with SPEC 7
+    if rng is not None:
+        rng = np.random.default_rng(rng)
+    else:
+        global_seed_set = np.random.mtrand._rand._bit_generator._seed_seq is None  # type: ignore
+        if global_seed_set:
+            msg = (
+                "The NumPy global RNG was seeded by calling `np.random.seed`. "
+                "In a future version this function will no longer use the global RNG. "
+                "Pass `rng` explicitly to opt-in to the new behaviour and silence this warning."
+            )
+            warnings.warn(msg, FutureWarning, stacklevel=2)
+
     if not isinstance(shap_values, Explanation):
         emsg = "The beeswarm plot requires an `Explanation` object as the `shap_values` argument."
         raise TypeError(emsg)
@@ -380,7 +401,10 @@ def beeswarm(
         shaps = values[:, i]
         fvalues = None if features is None else features[:, i]
         f_inds = np.arange(len(shaps))
-        np.random.shuffle(f_inds)
+        if rng is None:
+            np.random.shuffle(f_inds)
+        else:
+            rng.shuffle(f_inds)
         if fvalues is not None:
             fvalues = fvalues[f_inds]
         shaps = shaps[f_inds]
@@ -397,7 +421,11 @@ def beeswarm(
         # curr_bin = []
         nbins = 100
         quant = np.round(nbins * (shaps - np.min(shaps)) / (np.max(shaps) - np.min(shaps) + 1e-8))
-        inds_ = np.argsort(quant + np.random.randn(N) * 1e-6)
+        if rng is None:
+            noise = np.random.randn(N)
+        else:
+            noise = rng.standard_normal(N)
+        inds_ = np.argsort(quant + noise * 1e-6)
         layer = 0
         last_bin = -1
         ys = np.zeros(N)
