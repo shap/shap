@@ -348,9 +348,7 @@ def scatter(
     if interaction_index != ind and interaction_index is not None:
         # draw the color bar
         if isinstance(cd[0], str):
-            tick_positions = np.array([cname_map[n] for n in cnames])
-            tick_positions *= 1 - 1 / len(cnames)
-            tick_positions += 0.5 * (chigh - clow) / (chigh - clow + 1)
+            tick_positions = _categorical_color_ticks(list(cname_map.values()), color_norm)
             cb = plt.colorbar(p, ticks=tick_positions, ax=ax, aspect=80)
             cb.set_ticklabels(cnames)
         else:
@@ -387,8 +385,7 @@ def scatter(
             c=cvals_imp[xv_nan],
             cmap=cmap,
             alpha=alpha,
-            vmin=clow,
-            vmax=chigh,
+            norm=color_norm if color_norm is not None else matplotlib.colors.Normalize(clow, chigh),
         )
         p.set_array(cvals[xv_nan])
     else:
@@ -429,10 +426,28 @@ def scatter(
 def _categorical_color_norm(cmap, clow: float, chigh: float) -> matplotlib.colors.BoundaryNorm:
     """Map each category to a color, up to the number of available colors."""
     n_colors = plt.get_cmap(cmap).N
-    n_bins = min(int(chigh - clow) + 1, n_colors)
+    # Distinct category codes can be less than one unit apart.
+    n_bins = min(max(int(chigh - clow) + 1, 2), n_colors)
     bounds = np.linspace(clow, chigh, n_bins + 1)
-    # The highest category lies on the last boundary and should use the last color.
+    # Keep the highest category inside the last bin, just like its colorbar swatch.
+    bounds[-1] = np.nextafter(chigh, np.inf)
     return matplotlib.colors.BoundaryNorm(bounds, n_colors, clip=True)
+
+
+def _categorical_color_ticks(codes: list[float], norm: matplotlib.colors.BoundaryNorm | None) -> np.ndarray:
+    """Space labels within the same color bins as their points."""
+    ticks = np.array(codes, dtype=float)
+    if norm is None:
+        return ticks
+
+    edges = norm.boundaries
+    bins = np.searchsorted(edges[1:-1], ticks, side="right")
+    for i in np.unique(bins):
+        indices = np.flatnonzero(bins == i)
+        indices = indices[np.argsort(ticks[indices])]
+        lo, hi = edges[i : i + 2]
+        ticks[indices] = lo + (np.arange(len(indices)) + 0.5) * (hi - lo) / len(indices)
+    return ticks
 
 
 def _suggest_buffered_limits(ax_min: float | None, ax_max: float | None, values: np.ndarray) -> tuple[float, float]:
@@ -783,10 +798,7 @@ def dependence_legacy(
     if interaction_index != ind and interaction_index is not None:
         # draw the color bar
         if isinstance(cd[0], str):
-            tick_positions = [cname_map[n] for n in cnames]
-            if len(tick_positions) == 2:
-                tick_positions[0] -= 0.25
-                tick_positions[1] += 0.25
+            tick_positions = _categorical_color_ticks(list(cname_map.values()), color_norm)
             cb = plt.colorbar(p, ticks=tick_positions, ax=ax, aspect=80)
             cb.set_ticklabels(cnames)
         else:
@@ -827,8 +839,7 @@ def dependence_legacy(
             c=cvals_imp[xv_nan],
             cmap=cmap,
             alpha=alpha,
-            vmin=clow,
-            vmax=chigh,
+            norm=color_norm if color_norm is not None else matplotlib.colors.Normalize(clow, chigh),
         )
         p.set_array(cvals[xv_nan])
     else:

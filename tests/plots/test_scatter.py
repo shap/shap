@@ -79,6 +79,42 @@ def test_scatter_categorical_cmap(multiple):
         assert axes[name].collections[0].get_cmap().name == "viridis"
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("codes,n_colors", [([0, 1, 2], 4), ([0, 1, 2, 3], 3), ([13, 2, 5, 3], 16), ([0.1, 0.2], 2)])
+def test_categorical_colors_match_missing_markers_and_labels(legacy, codes, n_colors):
+    """Keep each label in its points' color band, including when two labels share a band."""
+    groups = np.tile(codes, 12)
+    x = np.arange(len(groups), dtype=float)
+    x[-len(codes) :] = np.nan
+    data = np.column_stack([x, groups])
+    display = data.astype(object)
+    display[:, 1] = groups.astype(str)
+    values = np.column_stack([groups, groups])
+    cmap = plt.get_cmap("viridis", n_colors)
+    fig, ax = plt.subplots()
+    if legacy:
+        shap.dependence_plot(
+            0, values, data, interaction_index=1, display_features=display, ax=ax, cmap=cmap, show=False
+        )
+    else:
+        exp = shap.Explanation(values, data=data, display_data=display, feature_names=["x", "group"])
+        shap.plots.scatter(exp[:, 0], color=exp[:, 1], ax=ax, cmap=cmap, show=False)
+
+    fig.canvas.draw()
+    points, missing = ax.collections[:2]
+    missing_codes = missing.get_array()
+    assert missing_codes is not None
+    np.testing.assert_allclose(np.asarray(missing.get_facecolor()), points.to_rgba(missing_codes))
+
+    bar = points.colorbar
+    assert bar is not None
+    ticks = bar.get_ticks()
+    labels = np.array([float(label.get_text()) for label in bar.ax.get_yticklabels()])
+    assert sorted(labels) == sorted(codes)
+    assert len(np.unique(ticks)) == len(codes)
+    np.testing.assert_allclose(points.to_rgba(ticks), points.to_rgba(labels))
+
+
 @pytest.fixture()
 def categorical_explanation():
     """Adopted from explainer in conftest.py but using a categorical input."""

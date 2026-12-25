@@ -31,7 +31,7 @@ def test_dependence_categorical_cmap(ind, cmap):
     shap.dependence_plot(ind, values, features, interaction_index=1, cmap=cmap, ax=ax, show=False)
 
     points = ax.collections[0]
-    np.testing.assert_allclose(points.to_rgba([0, 1]), plt.get_cmap(cmap)([0.0, 1.0]))
+    np.testing.assert_allclose(points.to_rgba(np.array([0, 1])), plt.get_cmap(cmap)([0.0, 1.0]))
 
 
 def test_dependence_use_line_collection_bug():
