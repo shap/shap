@@ -14,6 +14,7 @@ from ..utils._exceptions import (
     InvalidFeaturePerturbationError,
     InvalidModelError,
 )
+from ..utils._general import align_to_background, match_background_columns
 from ._explainer import Explainer
 
 
@@ -363,6 +364,15 @@ class LinearExplainer(Explainer):
             return False
         return True
 
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        """Explain the rows of X, matching DataFrame columns to the background data by name."""
+        input_order = None
+        if len(args) == 1:
+            X, input_order = align_to_background(args[0], getattr(self.masker, "background_columns", None))
+            args = (X,)
+        explanation: Any = super().__call__(*args, **kwargs)
+        return explanation if input_order is None else explanation[:, input_order]
+
     def explain_row(
         self,
         *row_args: Any,
@@ -425,6 +435,7 @@ class LinearExplainer(Explainer):
             "clustering": None,
         }
 
+    @match_background_columns
     def shap_values(self, X: npt.NDArray[np.floating[Any]] | pd.DataFrame | pd.Series) -> npt.NDArray[np.floating[Any]]:
         """Estimate the SHAP values for a set of samples.
 

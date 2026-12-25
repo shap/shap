@@ -3763,3 +3763,31 @@ def test_treelite_lightgbm_scaled_sigmoid():
 
     sv = shap.TreeExplainer(tl_model, data=X, model_output="probability")(X)
     np.testing.assert_allclose(sv.base_values + sv.values.sum(axis=1), model.predict(X), rtol=1e-6, atol=1e-6)
+
+
+def test_dataframe_columns_matched_by_name():
+    """A DataFrame with the background's columns in another order is explained by name, not by position."""
+    background = pd.DataFrame(np.random.RandomState(0).normal(size=(50, 3)), columns=list("abc"))
+    target = background["a"] + 10 * background["b"] * background["c"]
+    model = sklearn.ensemble.RandomForestRegressor(n_estimators=5, max_depth=4, random_state=0)
+    model.fit(background, target)
+    X = background.iloc[:4]
+    X_reordered = X[["c", "a", "b"]]
+    order = [2, 0, 1]
+
+    explainer = shap.TreeExplainer(model, background)
+    expected = explainer.shap_values(X)[:, order]
+    np.testing.assert_allclose(explainer.shap_values(X_reordered), expected)
+    np.testing.assert_allclose(explainer.shap_values(X_reordered.iloc[1]), expected[1])
+    explanation = explainer(X_reordered)
+    np.testing.assert_allclose(explanation.values, expected)
+    np.testing.assert_array_equal(explanation.data, X_reordered.to_numpy())
+    assert explanation.feature_names == ["c", "a", "b"]
+    explainer = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent")
+    expected = explainer.shap_interaction_values(X)[:, order][:, :, order]
+    np.testing.assert_allclose(explainer.shap_interaction_values(X_reordered), expected)
+    np.testing.assert_allclose(explainer.shap_interaction_values(X_reordered.iloc[1]), expected[1])
+    for interactions in (False, True):
+        explanation = explainer(X_reordered.iloc[1], interactions=interactions)
+        assert explanation.feature_names == ["c", "a", "b"]
+        np.testing.assert_array_equal(explanation.data, X_reordered.iloc[1])

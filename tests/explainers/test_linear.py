@@ -1,6 +1,7 @@
 """Unit tests for the Linear explainer."""
 
 import numpy as np
+import pandas as pd
 import pytest
 import scipy.special
 from sklearn.datasets import make_multilabel_classification
@@ -291,3 +292,22 @@ def test_linear_explainer_warns_singular_covariance():
     assert len(user_warnings) == 1, (
         f"Expected a UserWarning about singular covariance matrix but got: {[str(x.message) for x in w]}"
     )
+
+
+@pytest.mark.parametrize("feature_perturbation", ["interventional", "correlation_dependent"])
+def test_dataframe_columns_matched_by_name(feature_perturbation):
+    """A DataFrame with the background's columns in another order is explained by name, not by position."""
+    background = pd.DataFrame(np.random.RandomState(0).normal(size=(20, 3)) + [1.0, -2.0, 3.0], columns=list("abc"))
+    model = Ridge().fit(background, background.to_numpy() @ [1.0, 10.0, 100.0])
+    X = background.iloc[:3] + 1
+    X_reordered = X[["c", "a", "b"]]
+    explainer = shap.LinearExplainer(model, background, feature_perturbation=feature_perturbation)
+    expected = explainer.shap_values(X)[:, [2, 0, 1]]
+
+    np.testing.assert_allclose(explainer.shap_values(X_reordered), expected)
+    explanation = explainer(X_reordered)
+    np.testing.assert_allclose(explanation.values, expected)
+    np.testing.assert_array_equal(explanation.data, X_reordered.to_numpy())
+    assert explanation.feature_names == ["c", "a", "b"]
+    if feature_perturbation == "interventional":  # a single row can't be explained otherwise
+        np.testing.assert_allclose(explainer.shap_values(X_reordered.iloc[1]), expected[1])
