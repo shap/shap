@@ -247,6 +247,22 @@ def test_cohorts_generation_with_one_feature():
     assert len(cohorts.cohorts) == 3
 
 
+def test_auto_cohorts_with_dataframe():
+    """Automatic cohorts should preserve the rows and index of a DataFrame."""
+    data = pd.DataFrame({"age": [25, 62, 24, 65], "constant": [1] * 4}, index=[11, 21, 31, 41])
+    values = np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 0.0], [2.0, 0.0]])
+    exp = shap.Explanation(values=values, data=data, feature_names=list(data.columns))
+
+    cohorts = exp.cohorts(2).cohorts
+
+    by_index = {tuple(c.data.index): c for c in cohorts.values()}
+    assert set(by_index) == {(11, 31), (21, 41)}
+    for indices, positions in [((11, 31), [0, 2]), ((21, 41), [1, 3])]:
+        cohort = by_index[indices]
+        pd.testing.assert_frame_equal(cohort.data, data.iloc[positions])
+        np.testing.assert_array_equal(cohort.values, values[positions])
+
+
 def test_explanation_slices_pandas_data():
     """Indexing must slice DataFrame data the same way as the values (GH #5330)."""
     df = pd.DataFrame({"a": [10, 20, 30], "b": [1, 2, 3]})
