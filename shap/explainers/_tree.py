@@ -936,17 +936,17 @@ class TreeExplainer(Explainer):
             if not isinstance(X, catboost.Pool):
                 X = catboost.Pool(X, cat_features=self.model.cat_feature_indices)
             phi = self.model.original_model.get_feature_importance(data=X, fstr_type="ShapInteractionValues")
-            # note we pull off the last column and keep it as our expected_value
+            # keep an expected value set earlier, otherwise take CatBoost's native bias term. The bias is not
+            # stored in the interaction matrix, so read it from the ShapValues of a single row.
+            if self.expected_value is None:
+                bias = self.model.original_model.get_feature_importance(data=X.slice([0]), fstr_type="ShapValues")
+                if len(phi.shape) == 4:
+                    self.expected_value = [bias[0, i, -1] for i in range(phi.shape[1])]
+                else:
+                    self.expected_value = bias[0, -1]
             if len(phi.shape) == 4:
-                self.expected_value = getattr(
-                    self,
-                    "expected_value",
-                    [phi[0, i, -1, -1] for i in range(phi.shape[1])],
-                )
                 return [phi[:, i, :-1, :-1] for i in range(phi.shape[1])]  # type: ignore[return-value]
-            else:
-                self.expected_value = getattr(self, "expected_value", phi[0, -1, -1])
-                return phi[:, :-1, :-1]
+            return phi[:, :-1, :-1]
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
         X = self.model.preprocess_data(X)

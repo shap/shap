@@ -630,6 +630,23 @@ def test_catboost_interventional_categorical_splits_raise():
         shap.TreeExplainer(model, data=X.iloc[:100])
 
 
+def test_catboost_categorical_interactions_base_values():
+    """Interactions requested first on a model with one-hot categorical splits keep CatBoost's bias."""
+    catboost = pytest.importorskip("catboost")
+    rng = np.random.default_rng(0)
+    n = 200
+    X = pd.DataFrame({"color": rng.integers(0, 3, n), "size": rng.normal(size=n)})
+    y = 2 * (X["color"] == 1) + X["size"]
+    model = catboost.CatBoostRegressor(iterations=20, depth=3, verbose=False, cat_features=["color"])
+    model.fit(X, y)
+    predicted = model.predict(X.iloc[:10], prediction_type="RawFormulaVal")
+
+    explanation = shap.TreeExplainer(model)(X.iloc[:10], interactions=True)
+
+    assert explanation.base_values.dtype != object
+    assert np.allclose(explanation.values.sum(axis=(1, 2)) + explanation.base_values, predicted, atol=1e-4)
+
+
 def test_catboost_interactions():
     # GH #3324
     catboost = pytest.importorskip("catboost")
