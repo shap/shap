@@ -125,6 +125,7 @@ def test_format_value_keeps_zeros_that_are_not_after_a_decimal_point():
     assert fv("300", "%0.03f") == "300"
     assert fv("Grade 10", "%0.03f") == "Grade 10"
     assert fv("2.50", "%0.03f") == "2.5"
+    assert fv(1.5, "%8.3f") == "   1.5"
 
 
 def test_format_value_string_input():

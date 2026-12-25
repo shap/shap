@@ -283,7 +283,7 @@ def format_value(s: Any, format_str: str) -> str:
     if not issubclass(type(s), str):
         s = format_str % s
     # only a decimal fraction has zeros to strip: "100" or "Grade 10" must stay as they are
-    if re.fullmatch(r"[+-]?\d*\.\d+", s):
+    if re.fullmatch(r"\s*[+-]?\d*\.\d+", s):
         s = s.rstrip("0").rstrip(".")
     if len(s) > 0 and s[0] == "-":
         s = "\u2212" + s[1:]
