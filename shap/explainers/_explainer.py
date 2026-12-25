@@ -19,6 +19,57 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 
+def _missing_label_kind(name: Any) -> str | None:
+    """Classify missing column labels, which do not compare equal to themselves."""
+    if name is None:
+        return "none"
+    if name is pd.NA:
+        return "pd.NA"
+    if name is pd.NaT:
+        return "NaT"
+    if isinstance(name, (float, np.floating)) and np.isnan(name):
+        return "nan"
+    return None
+
+
+def _labels_match(left: Any, right: Any) -> bool:
+    """Whether two column labels denote the same feature.
+
+    Compares by value, so numerically equal labels of different types match
+    (0 and 0.0, as in pandas), while distinct missing labels (None versus
+    NaN) do not. Labels whose equality is not a plain bool never match.
+    """
+    left_missing = _missing_label_kind(left)
+    right_missing = _missing_label_kind(right)
+    if left_missing is not None or right_missing is not None:
+        return left_missing is not None and left_missing == right_missing
+    try:
+        result = left == right
+    except Exception:
+        return False
+    return bool(result) if isinstance(result, (bool, np.bool_)) else False
+
+
+def _aligned_column_order(input_names: list, background_names: list) -> list[int] | None:
+    """Positions reordering input columns to background order, or None.
+
+    Returns None when the input columns are not the same multiset of labels
+    as the background columns. Duplicate labels match occurrence by
+    occurrence, so the frame width never changes.
+    """
+    if len(input_names) != len(background_names):
+        return None
+    unused = list(range(len(input_names)))
+    order = []
+    for name in background_names:
+        match = next((pos for pos in unused if _labels_match(input_names[pos], name)), None)
+        if match is None:
+            return None
+        unused.remove(match)
+        order.append(match)
+    return order
+
+
 class Explainer(Serializable):
     """Uses Shapley values to explain any machine learning model or python function.
 
@@ -358,15 +409,9 @@ class Explainer(Serializable):
                 if background_names is not None and not callable(background_names):
                     background_names = list(background_names)
                     input_names = list(args[i].columns)
-                    if input_names != background_names and len(input_names) == len(background_names):
-                        # Match occurrences in order so duplicate labels do
-                        # not expand the frame when selected by name.
-                        positions = {}
-                        for pos, name in enumerate(input_names):
-                            positions.setdefault(name, []).append(pos)
-                        if sorted(map(repr, input_names)) == sorted(map(repr, background_names)):
-                            order = [positions[name].pop(0) for name in background_names]
-                            args[i] = args[i].iloc[:, order]
+                    order = _aligned_column_order(input_names, background_names)
+                    if order is not None and order != list(range(len(input_names))):
+                        args[i] = args[i].iloc[:, order]
                 feature_names[i] = list(args[i].columns)  # type: ignore[call-overload, index]
                 args[i] = args[i].to_numpy()  # type: ignore[index]
 

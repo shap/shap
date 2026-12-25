@@ -135,3 +135,30 @@ def test_explainer_dataframe_duplicate_column_order():
     assert shuffled.feature_names == normal.feature_names
     np.testing.assert_allclose(shuffled.values, normal.values)
     np.testing.assert_allclose(shuffled.base_values, normal.base_values)
+
+
+def test_explainer_dataframe_numeric_and_missing_column_labels():
+    """Numerically equal and missing labels must align without KeyError."""
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(0)
+    for background_columns, input_columns in [
+        ([0, 1], [1.0, 0.0]),
+        ([float("nan"), "b"], ["b", float("nan")]),
+        ([None, "b"], ["b", None]),
+        ([pd.NA, "b"], ["b", pd.NA]),
+        ([pd.NaT, "b"], ["b", pd.NaT]),
+        ([("a", 1), ("b", 2)], [("b", 2), ("a", 1)]),
+    ]:
+        X = pd.DataFrame(rng.normal(size=(100, 2)), columns=background_columns)
+        y = 2 * X.iloc[:, 0] + X.iloc[:, 1]
+        model = sklearn.linear_model.LinearRegression().fit(X.to_numpy(), y)
+        explainer = shap.Explainer(model, X)
+
+        row = X.iloc[:1]
+        normal = explainer(row)
+        shuffled = explainer(row.iloc[:, [1, 0]].set_axis(input_columns, axis=1))
+
+        np.testing.assert_allclose(shuffled.values, normal.values)
+        np.testing.assert_allclose(shuffled.base_values, normal.base_values)
