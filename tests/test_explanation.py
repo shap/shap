@@ -127,6 +127,21 @@ def test_feature_names_slicing_for_square_arrays(random_seed, N):
     assert column_e.feature_names == "e"
 
 
+def test_subtracting_an_explanation_from_a_number_subtracts_in_that_order():
+    """``x - exp`` computes x minus the explanation, not exp minus x."""
+    exp = shap.Explanation(
+        values=np.array([[1.0, 2.0], [3.0, 4.0]]),
+        base_values=np.array([0.5, 1.5]),
+        data=np.array([[10.0, 20.0], [30.0, 40.0]]),
+    )
+    result = 10 - exp
+    np.testing.assert_array_equal(result.values, [[9.0, 8.0], [7.0, 6.0]])
+    np.testing.assert_array_equal(result.base_values, [9.5, 8.5])
+    np.testing.assert_array_equal(result.data, [[0.0, -10.0], [-20.0, -30.0]])
+    np.testing.assert_array_equal((exp - 10).values, -result.values)
+    assert result.op_history[-1].name == "__rsub__"
+
+
 def test_slicing_by_output_name_with_per_instance_output_names_keeps_feature_names():
     """Slicing by a string output name with 2D output_names keeps the feature names (GH #4982)."""
     rs = np.random.RandomState(0)
