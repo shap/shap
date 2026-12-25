@@ -64,6 +64,21 @@ def test_scatter_custom(explainer):
     return plt.gcf()
 
 
+@pytest.mark.parametrize("multiple", [False, True])
+def test_scatter_categorical_cmap(multiple):
+    """Use a named colormap for the interaction feature on each subplot."""
+    x = np.arange(20)
+    data = np.column_stack([x, x * 2, x % 2]).astype(float)
+    explanation = shap.Explanation(values=data, data=data, feature_names=["x", "y", "group"])
+    columns = explanation[:, :2] if multiple else explanation[:, 0]
+
+    shap.plots.scatter(columns, color=explanation[:, "group"], cmap="viridis", show=False)
+
+    axes = {ax.get_xlabel(): ax for ax in plt.gcf().axes}
+    for name in ["x", "y"] if multiple else ["x"]:
+        assert axes[name].collections[0].get_cmap().name == "viridis"
+
+
 @pytest.fixture()
 def categorical_explanation():
     """Adopted from explainer in conftest.py but using a categorical input."""

@@ -143,7 +143,7 @@ def scatter(
         _ = plt.subplots(1, len(inds), figsize=(min(6 * len(inds), 15), 5))
         for i in inds:
             ax = plt.subplot(1, len(inds), i + 1)
-            scatter(shap_values[:, i], color=color, show=False, ax=ax, ymin=ymin, ymax=ymax)
+            scatter(shap_values[:, i], color=color, cmap=cmap, show=False, ax=ax, ymin=ymin, ymax=ymax)
             if overlay is not None:
                 line_styles = ["solid", "dotted", "dashed"]
                 for j, name in enumerate(overlay):
@@ -292,12 +292,10 @@ def scatter(
         elif clow % 1 == 0 and chigh % 1 == 0 and chigh - clow < 10:
             categorical_interaction = True
 
-        # discritize colors for categorical features
         if categorical_interaction and clow != chigh:
             clow = np.nanmin(cv.astype(float))
             chigh = np.nanmax(cv.astype(float))
-            bounds = np.linspace(clow, chigh, min(int(chigh - clow + 2), cmap.N - 1))
-            color_norm = matplotlib.colors.BoundaryNorm(bounds, cmap.N - 1)
+            color_norm = _categorical_color_norm(cmap, clow, chigh)
 
     # optionally add jitter to feature values
     xv_no_jitter = xv.copy()
@@ -426,6 +424,15 @@ def scatter(
             plt.show()
     else:
         return ax
+
+
+def _categorical_color_norm(cmap, clow: float, chigh: float) -> matplotlib.colors.BoundaryNorm:
+    """Map each category to a color, up to the number of available colors."""
+    n_colors = plt.get_cmap(cmap).N
+    n_bins = min(int(chigh - clow) + 1, n_colors)
+    bounds = np.linspace(clow, chigh, n_bins + 1)
+    # The highest category lies on the last boundary and should use the last color.
+    return matplotlib.colors.BoundaryNorm(bounds, n_colors, clip=True)
 
 
 def _suggest_buffered_limits(ax_min: float | None, ax_max: float | None, values: np.ndarray) -> tuple[float, float]:
@@ -664,6 +671,7 @@ def dependence_legacy(
             feature_names=feature_names,
             interaction_index=(None if ind1 == ind2 else ind2),
             display_features=display_features,
+            cmap=cmap,
             ax=ax,
             show=False,
             xmin=xmin,
@@ -728,12 +736,10 @@ def dependence_legacy(
         elif clow % 1 == 0 and chigh % 1 == 0 and chigh - clow < 10:
             categorical_interaction = True
 
-        # discritize colors for categorical features
         if categorical_interaction and clow != chigh:
             clow = np.nanmin(cv.astype(float))
             chigh = np.nanmax(cv.astype(float))
-            bounds = np.linspace(clow, chigh, min(int(chigh - clow + 2), cmap.N - 1))
-            color_norm = matplotlib.colors.BoundaryNorm(bounds, cmap.N - 1)
+            color_norm = _categorical_color_norm(cmap, clow, chigh)
 
     # optionally add jitter to feature values
     if x_jitter > 0:
