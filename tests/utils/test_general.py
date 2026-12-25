@@ -90,7 +90,7 @@ def test_opchain_repr():
 
 def test_calling_an_opchain_twice_leaves_the_first_result_unchanged():
     """Each call of an OpChain returns its own chain and does not change earlier ones."""
-    mean = shap.Explanation.mean
+    mean = shap.utils.OpChain("shap.Explanation").mean
     by_rows = mean(0)
     by_columns = mean(1)
     assert repr(by_rows) == "shap.Explanation.mean(0)"
