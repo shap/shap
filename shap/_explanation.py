@@ -516,6 +516,8 @@ class Explanation(metaclass=MetaExplanation):
                             """Select the matching instances, and their output if the field has an output axis."""
                             if field is None:
                                 return None
+                            if isinstance(field, pd.DataFrame):
+                                field = field.to_numpy()
                             return np.array(
                                 [
                                     field[i][..., j] if np.ndim(field[i]) == np.ndim(self.values[i]) else field[i]
@@ -529,7 +531,9 @@ class Explanation(metaclass=MetaExplanation):
 
                         new_self = Explanation(
                             take(self.values),
-                            base_values=np.array([self.base_values[i][j] for i, j in matches]),
+                            base_values=None
+                            if self.base_values is None
+                            else np.array([self.base_values[i][j] for i, j in matches]),
                             data=take(self.data),
                             display_data=take(self.display_data),
                             instance_names=None
@@ -542,15 +546,19 @@ class Explanation(metaclass=MetaExplanation):
                             upper_bounds=take(self.upper_bounds),
                             error_std=take(self.error_std),
                             main_effects=take(self.main_effects),
-                            hierarchical_values=self.hierarchical_values,
-                            clustering=self.clustering,
+                            hierarchical_values=take(self.hierarchical_values),
+                            # the clustering is shared by all instances unless it has an instance axis
+                            clustering=self.clustering[rows] if np.ndim(self.clustering) == 3 else self.clustering,
                         )
                         new_self.op_history = copy.copy(self.op_history)
                         consumed.append(idx)
                         if rows != list(range(len(self.values))) and item[0] is not Ellipsis:
                             # the instance index refers to the original instances, not to the matching ones
                             selected = np.arange(len(self.values))[item[0]]
-                            kept = [k for i in np.atleast_1d(selected) for k, row in enumerate(rows) if row == i]
+                            positions: dict[int, list[int]] = {}
+                            for k, row in enumerate(rows):
+                                positions.setdefault(row, []).append(k)
+                            kept = [k for i in np.atleast_1d(selected) for k in positions.get(int(i), [])]
                             if np.ndim(selected) == 0 and not kept:
                                 raise IndexError(f"Instance {selected} has no output named {t!r}!")
                             item = (kept[0] if np.ndim(selected) == 0 else kept, *item[1:])

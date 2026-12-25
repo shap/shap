@@ -176,6 +176,25 @@ def test_slicing_by_output_name_that_some_instances_do_not_have():
         exp[0, :, "y"]
 
 
+def test_slicing_by_output_name_with_dataframe_data_and_clustering_per_instance():
+    """Data frames and clusterings with an instance axis are cut to the matching instances."""
+    values = np.arange(24.0).reshape(3, 4, 2)
+    clustering = np.arange(36.0).reshape(3, 3, 4)
+    data = pd.DataFrame(np.arange(12.0).reshape(3, 4), columns=list("abcd"))
+    exp = shap.Explanation(
+        values=values,
+        data=data,
+        feature_names=list("abcd"),
+        output_names=np.array([["a", "b"], ["x", "y"], ["y", "x"]]),
+        clustering=clustering,
+    )
+    sliced = exp[..., "y"]
+    np.testing.assert_array_equal(sliced.values, [values[1, :, 1], values[2, :, 0]])
+    np.testing.assert_array_equal(sliced.data, data.to_numpy()[1:])
+    np.testing.assert_array_equal(sliced.clustering, clustering[1:])
+    assert sliced.base_values is None
+
+
 def test_populating_op_history():
     """Tests whether the Explanation.op_history attribute is populated properly after operations have been applied."""
     values = np.arange(-18, 17).reshape(7, 5)
