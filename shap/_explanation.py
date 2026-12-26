@@ -472,12 +472,13 @@ class Explanation(metaclass=MetaExplanation):
     def __getitem__(self, item) -> Explanation:
         """This adds support for OpChain indexing."""
         new_self = None
+        consumed = []  # indexes of `item` already applied by the 2D output_names work around
         if not isinstance(item, tuple):
             item = (item,)
 
         # convert any OpChains or magic strings
         pos = -1
-        for t in item:
+        for idx, t in enumerate(item):
             pos += 1
 
             # skip over Ellipsis
@@ -505,34 +506,62 @@ class Explanation(metaclass=MetaExplanation):
                     if len(output_names_dims) == 1:
                         t = np.argwhere(np.array(self.output_names) == t)[0][0]
                     elif len(output_names_dims) == 2:
-                        new_values = []
-                        new_base_values = []
-                        new_data = []
-                        new_self = copy.deepcopy(self)
-                        for i, v in enumerate(self.values):
-                            for j, s in enumerate(self.output_names[i]):
-                                if s == t:
-                                    new_values.append(np.array(v[:, j]))
-                                    new_data.append(np.array(self.data[i]))
-                                    new_base_values.append(self.base_values[i][j])
+                        # (instance, output) pairs with this output name; it can be missing in some instances
+                        matches = [
+                            (i, j) for i, names in enumerate(self.output_names) for j, s in enumerate(names) if s == t
+                        ]
+                        rows = [i for i, _ in matches]
+
+                        def take(field):
+                            """Select the matching instances, and their output if the field has an output axis."""
+                            if field is None:
+                                return None
+                            if isinstance(field, pd.DataFrame):
+                                field = field.to_numpy()
+                            return np.array(
+                                [
+                                    field[i][..., j] if np.ndim(field[i]) == np.ndim(self.values[i]) else field[i]
+                                    for i, j in matches
+                                ]
+                            )
+
+                        feature_names = self.feature_names
+                        if len(_compute_shape(feature_names)) == 2:
+                            feature_names = [feature_names[i] for i in rows]
 
                         new_self = Explanation(
-                            np.array(new_values),
-                            base_values=np.array(new_base_values),
-                            data=np.array(new_data),
-                            display_data=self.display_data,
-                            instance_names=self.instance_names,
-                            feature_names=np.array(new_data),  # FIXME: this is probably a bug
+                            take(self.values),
+                            base_values=None
+                            if self.base_values is None
+                            else np.array([self.base_values[i][j] for i, j in matches]),
+                            data=take(self.data),
+                            display_data=take(self.display_data),
+                            instance_names=None
+                            if self.instance_names is None
+                            else [self.instance_names[i] for i in rows],
+                            feature_names=feature_names,
                             output_names=t,
                             output_indexes=self.output_indexes,
-                            lower_bounds=self.lower_bounds,
-                            upper_bounds=self.upper_bounds,
-                            error_std=self.error_std,
-                            main_effects=self.main_effects,
-                            hierarchical_values=self.hierarchical_values,
-                            clustering=self.clustering,
+                            lower_bounds=take(self.lower_bounds),
+                            upper_bounds=take(self.upper_bounds),
+                            error_std=take(self.error_std),
+                            main_effects=take(self.main_effects),
+                            hierarchical_values=take(self.hierarchical_values),
+                            # the clustering is shared by all instances unless it has an instance axis
+                            clustering=self.clustering[rows] if np.ndim(self.clustering) == 3 else self.clustering,
                         )
                         new_self.op_history = copy.copy(self.op_history)
+                        consumed.append(idx)
+                        if rows != list(range(len(self.values))) and item[0] is not Ellipsis:
+                            # the instance index refers to the original instances, not to the matching ones
+                            selected = np.arange(len(self.values))[item[0]]
+                            positions: dict[int, list[int]] = {}
+                            for k, row in enumerate(rows):
+                                positions.setdefault(row, []).append(k)
+                            kept = [k for i in np.atleast_1d(selected) for k in positions.get(int(i), [])]
+                            if np.ndim(selected) == 0 and not kept:
+                                raise IndexError(f"Instance {selected} has no output named {t!r}!")
+                            item = (kept[0] if np.ndim(selected) == 0 else kept, *item[1:])
                         # new_self = copy.deepcopy(self)
                         # new_self.values = np.array(new_values)
                         # new_self.base_values = np.array(new_base_values)
@@ -569,7 +598,7 @@ class Explanation(metaclass=MetaExplanation):
                 item = tuple(tmp)
 
         # call slicer for the real work
-        item = tuple(v for v in item)  # SML I cut out: `if not isinstance(v, str)`
+        item = tuple(v for k, v in enumerate(item) if k not in consumed)  # SML I cut out: `if not isinstance(v, str)`
         if len(item) == 0:
             return new_self  # type: ignore
         if new_self is None:

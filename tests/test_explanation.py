@@ -127,6 +127,74 @@ def test_feature_names_slicing_for_square_arrays(random_seed, N):
     assert column_e.feature_names == "e"
 
 
+def test_slicing_by_output_name_with_per_instance_output_names_keeps_feature_names():
+    """Slicing by a string output name with 2D output_names keeps the feature names (GH #4982)."""
+    rs = np.random.RandomState(0)
+    exp = shap.Explanation(
+        values=rs.randn(3, 4, 2),
+        base_values=rs.randn(3, 2),
+        data=rs.randn(3, 4),
+        feature_names=["a", "b", "c", "d"],
+        output_names=np.array([["x", "y"]] * 3),
+    )
+    for sliced in (exp[:, :, "y"], exp[..., "y"]):
+        assert sliced.shape == (3, 4)
+        assert sliced.feature_names == ["a", "b", "c", "d"]
+        np.testing.assert_array_equal(sliced.values, exp.values[:, :, 1])
+        np.testing.assert_array_equal(sliced.base_values, exp.base_values[:, 1])
+        np.testing.assert_array_equal(sliced.data, exp.data)
+
+
+def test_slicing_by_output_name_that_some_instances_do_not_have():
+    """The selected rows and the instance index both refer to the original instances."""
+    values = np.arange(24.0).reshape(3, 4, 2)
+    names = [[f"{c}{i}" for c in "abcd"] for i in range(3)]
+    exp = shap.Explanation(
+        values=values,
+        base_values=np.arange(6.0).reshape(3, 2),
+        data=np.arange(12.0).reshape(3, 4),
+        display_data=np.arange(12.0).reshape(3, 4) + 100,
+        feature_names=names,
+        output_names=np.array([["a", "b"], ["x", "y"], ["y", "x"]]),
+        lower_bounds=values - 1,
+        upper_bounds=values + 1,
+    )
+    expected = np.array([values[1, :, 1], values[2, :, 0]])
+
+    sliced = exp[..., "y"]
+    np.testing.assert_array_equal(sliced.values, expected)
+    np.testing.assert_array_equal(sliced.lower_bounds, expected - 1)
+    np.testing.assert_array_equal(sliced.upper_bounds, expected + 1)
+    np.testing.assert_array_equal(sliced.data, exp.data[1:])
+    np.testing.assert_array_equal(sliced.display_data, exp.display_data[1:])
+    np.testing.assert_array_equal(sliced.feature_names, names[1:])
+
+    np.testing.assert_array_equal(exp[1, :, "y"].values, expected[0])
+    np.testing.assert_array_equal(exp[1, :, "y"].data, exp.data[1])
+    np.testing.assert_array_equal(exp[:2, :, "y"].values, expected[:1])
+    with pytest.raises(IndexError, match="no output named 'y'"):
+        exp[0, :, "y"]
+
+
+def test_slicing_by_output_name_with_dataframe_data_and_clustering_per_instance():
+    """Data frames and clusterings with an instance axis are cut to the matching instances."""
+    values = np.arange(24.0).reshape(3, 4, 2)
+    clustering = np.arange(36.0).reshape(3, 3, 4)
+    data = pd.DataFrame(np.arange(12.0).reshape(3, 4), columns=list("abcd"))
+    exp = shap.Explanation(
+        values=values,
+        data=data,
+        feature_names=list("abcd"),
+        output_names=np.array([["a", "b"], ["x", "y"], ["y", "x"]]),
+        clustering=clustering,
+    )
+    sliced = exp[..., "y"]
+    np.testing.assert_array_equal(sliced.values, [values[1, :, 1], values[2, :, 0]])
+    np.testing.assert_array_equal(sliced.data, data.to_numpy()[1:])
+    np.testing.assert_array_equal(sliced.clustering, clustering[1:])
+    assert sliced.base_values is None
+
+
 def test_populating_op_history():
     """Tests whether the Explanation.op_history attribute is populated properly after operations have been applied."""
     values = np.arange(-18, 17).reshape(7, 5)
