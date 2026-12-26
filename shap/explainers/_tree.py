@@ -381,18 +381,9 @@ class TreeExplainer(Explainer):
         self.full_tree_expected_value = self.expected_value
 
     def _expected_value_of_trees(self, tree_limit: int | None) -> Any:
-        """Compute the expected value of the trees that ``tree_limit`` selects (the default trees for ``None``).
-
-        For ``model_output="log_loss"`` the expected value depends on the label, so a function of the label is
-        returned instead.
-        """
+        """Compute the expected value of the trees that ``tree_limit`` selects (the default trees for ``None``)."""
         if self.model.model_output == "log_loss":
-
-            def expected_value_given_label(y: npt.NDArray[Any]) -> npt.NDArray[Any]:
-                labels = np.ones(self.data.shape[0]) * y  # type: ignore[union-attr]
-                return self.model.predict(self.data, labels, tree_limit=tree_limit).mean(0)  # type: ignore[arg-type, union-attr]
-
-            return expected_value_given_label
+            return self.__dynamic_expected_value
 
         expected_value: Any = None
         if self.data is not None:
@@ -411,8 +402,14 @@ class TreeExplainer(Explainer):
             expected_value = [1 - expected_value, expected_value]
         return expected_value
 
+    def __dynamic_expected_value(self, y: npt.NDArray[Any]) -> npt.NDArray[Any]:
+        """This computes the expected value conditioned on the given label value."""
+        return self.model.predict(self.data, np.ones(self.data.shape[0]) * y).mean(0)  # type: ignore[union-attr]
+
     def _update_expected_value_for_tree_limit(self, tree_limit: int) -> None:
         """Set ``expected_value`` to the expected value of the trees that ``tree_limit`` selects."""
+        if self.model.model_output == "log_loss":
+            return
         if tree_limit == self._number_of_trees(None):
             self.expected_value = self.full_tree_expected_value
         else:
@@ -945,10 +942,8 @@ class TreeExplainer(Explainer):
             else:
                 self.expected_value = phi[0, -1, -1]
                 return phi[:, :-1, :-1]
-        elif (
-            self.model.model_type == "catboost"
-            and self.feature_perturbation == "tree_path_dependent"
-            and self.data is None
+        elif (self.model.model_type == "catboost") and (
+            self.feature_perturbation == "tree_path_dependent"
         ):  # thanks again to the CatBoost team for implementing this...
             assert tree_limit == -1, "tree_limit is not yet supported for CatBoost models!"
             import catboost
@@ -956,16 +951,16 @@ class TreeExplainer(Explainer):
             if not isinstance(X, catboost.Pool):
                 X = catboost.Pool(X, cat_features=self.model.cat_feature_indices)
             phi = self.model.original_model.get_feature_importance(data=X, fstr_type="ShapInteractionValues")
-            # restore the expected value of all trees, in case an earlier call used a tree_limit
-            self._update_expected_value_for_tree_limit(tree_limit)
             # note we pull off the last column and keep it as our expected_value
             if len(phi.shape) == 4:
-                if self.expected_value is None:
-                    self.expected_value = [phi[0, i, -1, -1] for i in range(phi.shape[1])]
+                self.expected_value = getattr(
+                    self,
+                    "expected_value",
+                    [phi[0, i, -1, -1] for i in range(phi.shape[1])],
+                )
                 return [phi[:, i, :-1, :-1] for i in range(phi.shape[1])]  # type: ignore[return-value]
             else:
-                if self.expected_value is None:
-                    self.expected_value = phi[0, -1, -1]
+                self.expected_value = getattr(self, "expected_value", phi[0, -1, -1])
                 return phi[:, :-1, :-1]
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
@@ -1607,7 +1602,6 @@ class TreeEnsemble:
             try:
                 cb_loader = CatBoostTreeModelLoader(model)
                 self.trees = cb_loader.get_trees(data=data, data_missing=data_missing)
-                self.base_offset = cb_loader.bias
             except Exception:
                 self.trees = None  # we get here because the cext can't handle categorical splits yet
         elif safe_isinstance(model, "catboost.core.CatBoostClassifier"):
@@ -1618,7 +1612,6 @@ class TreeEnsemble:
             try:
                 cb_loader = CatBoostTreeModelLoader(model)
                 self.trees = cb_loader.get_trees(data=data, data_missing=data_missing)
-                self.base_offset = cb_loader.bias
             except Exception:
                 self.trees = None  # we get here because the cext can't handle categorical splits yet
             self.tree_output = "log_odds"
@@ -2720,12 +2713,6 @@ class CatBoostTreeModelLoader:
         self.num_trees = len(self.loaded_cb_model["oblivious_trees"])
         self.max_depth = self.loaded_cb_model["model_info"]["params"]["tree_learner_options"]["depth"]
 
-        # CatBoost predicts scale * (sum of the leaf values) + bias
-        scale, bias = self.loaded_cb_model.get("scale_and_bias", [1.0, [0.0]])
-        self.scale = float(scale)
-        bias = np.ravel(np.asarray(bias, dtype=float))
-        self.bias = bias[0] if len(bias) == 1 else bias
-
     def get_trees(
         self,
         data: npt.NDArray[Any] | None = None,
@@ -2748,7 +2735,7 @@ class CatBoostTreeModelLoader:
                     leaf_weights_unraveled[2 * index + 1] + leaf_weights_unraveled[2 * index + 2]
                 )
 
-            leaf_values = [self.scale * v for v in self.loaded_cb_model["oblivious_trees"][tree_index]["leaf_values"]]
+            leaf_values = self.loaded_cb_model["oblivious_trees"][tree_index]["leaf_values"]
             leaf_values_unraveled = [0] * (len(leaf_values) - 1) + leaf_values
 
             children_left = [i * 2 + 1 for i in range(len(leaf_values) - 1)]

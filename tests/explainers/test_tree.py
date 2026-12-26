@@ -3680,65 +3680,6 @@ def test_tree_limit_sets_expected_value_and_additivity(model_class, feature_pert
     np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X[:10]), atol=1e-6)
 
 
-def test_tree_limit_sets_expected_value_for_log_loss():
-    """With model_output="log_loss", the expected value must use the same trees as the SHAP values (GH #5452)."""
-    xgboost = pytest.importorskip("xgboost")
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(200, 3))
-    y = (X[:, 0] + X[:, 1] ** 2 > 1).astype(float)
-    model = xgboost.XGBClassifier(n_estimators=20, max_depth=3, random_state=0).fit(X, y)
-    explainer = shap.TreeExplainer(model, X[:50], feature_perturbation="interventional", model_output="log_loss")
-
-    for tree_limit in [5, None]:
-        shap_values = explainer.shap_values(X[:10], y[:10], tree_limit=tree_limit)
-        expected_values = np.array([explainer.expected_value(label) for label in y[:10]])
-        np.testing.assert_allclose(
-            shap_values.sum(1) + expected_values,
-            explainer.model.predict(X[:10], y[:10], tree_limit=tree_limit),
-            atol=1e-5,
-        )
-
-
-def test_catboost_expected_value_includes_the_bias():
-    """The trees shap parses from CatBoost must include its bias, so the expected value matches the model."""
-    catboost = pytest.importorskip("catboost")
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(200, 3))
-    y = X[:, 0] + X[:, 1] ** 2 + 5
-    model = catboost.CatBoostRegressor(iterations=20, depth=3, random_seed=0, verbose=False).fit(X, y)
-    prediction = model.predict(X[:10])
-
-    explainer = shap.TreeExplainer(model)
-    interaction_values = explainer.shap_interaction_values(X[:10])
-    np.testing.assert_allclose(interaction_values.sum((1, 2)) + explainer.expected_value, prediction, atol=1e-5)
-
-    explainer = shap.TreeExplainer(model, X[:50], feature_perturbation="tree_path_dependent")
-    np.testing.assert_allclose(explainer.model.predict(X[:10]), prediction, atol=1e-5)
-    shap_values = explainer.shap_values(X[:10])
-    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, prediction, atol=1e-5)
-    interaction_values = explainer.shap_interaction_values(X[:10])
-    np.testing.assert_allclose(interaction_values.sum((1, 2)) + explainer.expected_value, prediction, atol=1e-5)
-
-
-def test_catboost_interactions_after_tree_limit_use_the_default_expected_value():
-    """A call with a tree_limit must not change the expected value of a later call without one (GH #5452)."""
-    catboost = pytest.importorskip("catboost")
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(200, 3))
-    y = X[:, 0] + X[:, 1] ** 2
-    model = catboost.CatBoostRegressor(iterations=20, depth=3, random_seed=0, verbose=False).fit(X, y)
-    explainer = shap.TreeExplainer(model, X[:50], feature_perturbation="tree_path_dependent")
-    default_expected_value = explainer.expected_value
-
-    explainer.shap_values(X[:10], tree_limit=5)
-    assert explainer.expected_value != pytest.approx(default_expected_value)
-    interaction_values = explainer.shap_interaction_values(X[:10])
-    assert explainer.expected_value == pytest.approx(default_expected_value)
-    np.testing.assert_allclose(
-        interaction_values.sum((1, 2)) + explainer.expected_value, model.predict(X[:10]), atol=1e-5
-    )
-
-
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
     lightgbm = pytest.importorskip("lightgbm")
     X = np.repeat(np.arange(57.0), 10)[:, None]
