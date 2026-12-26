@@ -456,7 +456,7 @@ def decision(
         # Negative values in a range are not the same as negs in a slice. Consider range(2, -1, -1) == [2, 1, 0],
         # but slice(2, -1, -1) == [] when len(features) > 2. However, range(2, -1, -1) == slice(2, -inf, -1) after
         # clipping.
-        c = np.iinfo(np.integer).min
+        c = np.iinfo(np.int64).min
         feature_display_range = slice(
             feature_display_range.start if feature_display_range.start >= 0 else c,  # should never happen, but...
             feature_display_range.stop if feature_display_range.stop >= 0 else c,
