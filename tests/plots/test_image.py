@@ -45,6 +45,16 @@ def explanation_multi_example(imagenet50_example) -> shap.Explanation:
     return explanation
 
 
+@pytest.mark.parametrize("origin", ["upper", "lower"])
+def test_image_overlay_pixel_alignment(origin):
+    pixels = np.arange(15).reshape(1, 3, 5, 1)
+    with plt.rc_context({"image.origin": origin}):
+        shap.plots.image(pixels - pixels.mean(), pixels, show=False)
+
+    background, attribution = plt.gcf().axes[1].get_images()
+    assert background.get_extent() == attribution.get_extent()
+
+
 @pytest.mark.mpl_image_compare
 def test_image_single(imagenet50_example):
     set_reproducible_mpl_rcparams()
