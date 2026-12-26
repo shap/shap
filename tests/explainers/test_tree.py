@@ -3624,15 +3624,100 @@ def test_interventional_categorical_codes_above_52_raise(library):
         shap.TreeExplainer(model, X[:10], feature_perturbation="interventional")
 
 
+@pytest.mark.parametrize("library", ["lightgbm", "xgboost"])
+def test_pandas_categorical_columns(library):
+    """Pandas categorical columns are read as the category codes that the model was trained on."""
+    rng = np.random.default_rng(0)
+    colors = ["red", "green", "blue", "pink"]
+    X = pd.DataFrame(
+        {
+            "number": rng.normal(size=1000),
+            "color": pd.Categorical(rng.choice(colors, size=1000), categories=colors),
+            "size": pd.Categorical(rng.choice([10, 20, 30], size=1000)),
+            "flag": rng.random(size=1000) < 0.5,
+        }
+    )
+    y = X["color"].cat.codes * (1 + 0.5 * X["number"]) + X["size"].astype(float) / 10 + X["flag"]
+    X.loc[::15, "color"] = np.nan
+    if library == "lightgbm":
+        lightgbm = pytest.importorskip("lightgbm")
+        model = lightgbm.LGBMRegressor(n_estimators=20, num_leaves=8, verbose=-1).fit(X, y)
+        predict = functools.partial(model.predict, raw_score=True)
+    else:
+        xgboost = pytest.importorskip("xgboost", minversion="3.1")  # saves the training categories
+        model = xgboost.XGBRegressor(n_estimators=20, max_depth=3, enable_categorical=True).fit(X, y)
+        predict = functools.partial(model.predict, output_margin=True)
+
+    # The expected values are those of the category codes. A missing value has the code -1.
+    X_codes = X.assign(**{name: X[name].cat.codes.astype(float).replace(-1, np.nan) for name in ["color", "size"]})
+    X_codes = X_codes.to_numpy(dtype=float)
+    expected = shap.TreeExplainer(model, X_codes[-100:])(X_codes[:100])
+
+    # The model reads the categories of new data by their names, also when their order differs.
+    X_explain = X[:100].copy()
+    X_explain["color"] = X_explain["color"].cat.reorder_categories(colors[::-1])
+    tree_ensemble = shap.TreeExplainer(model).model
+    assert (tree_ensemble.threshold_types == 1).any()
+    np.testing.assert_allclose(tree_ensemble.predict(X_explain), predict(X_explain), atol=1e-4)
+    explanation = shap.TreeExplainer(model, X[-100:])(X_explain)
+    np.testing.assert_allclose(explanation.values, expected.values, atol=1e-8)
+    np.testing.assert_allclose(explanation.base_values, expected.base_values, atol=1e-8)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, predict(X_explain), atol=1e-4)
+
+    # A category that the model was not trained on: XGBoost raises.
+    X_unseen = X_explain.copy()
+    X_unseen["color"] = X_unseen["color"].cat.add_categories("black")
+    X_unseen.loc[0, "color"] = "black"
+    if library == "xgboost":
+        with pytest.raises(ValueError, match="not trained on"):
+            tree_ensemble.predict(X_unseen)
+
+    # A model trained on the codes keeps no categories, so a frame is read by its own codes, as the library does.
+    if library == "lightgbm":
+        model_on_codes = lightgbm.LGBMRegressor(n_estimators=20, num_leaves=8, verbose=-1)
+        model_on_codes.fit(X_codes, y, categorical_feature=[1, 2])
+    else:
+        model_on_codes = xgboost.XGBRegressor(
+            n_estimators=20, max_depth=3, enable_categorical=True, feature_types=["q", "c", "c", "q"]
+        ).fit(X_codes, y)
+    expected = shap.TreeExplainer(model_on_codes, X_codes[-100:])(X_codes[:100])
+    explanation = shap.TreeExplainer(model_on_codes, X[-100:])(X[:100])
+    np.testing.assert_allclose(explanation.values, expected.values, atol=1e-8)
+
+    # Without background data, the library computes the values itself, and so does XGBoost for the
+    # interaction values. They are passed the DataFrame, also when the model is a booster.
+    for tree_model in [model, model.booster_ if library == "lightgbm" else model.get_booster()]:
+        explainer = shap.TreeExplainer(tree_model)
+        explanation = explainer(X_explain)
+        np.testing.assert_allclose(
+            explanation.values.sum(axis=1) + explanation.base_values, predict(X_explain), atol=1e-4
+        )
+        interactions = explainer(X_explain, interactions=True).values
+        np.testing.assert_allclose(interactions.sum(axis=2), explanation.values, atol=1e-5)
+
+
 def test_pandas_categorical_column_with_non_code_categories_raises():
-    xgboost = pytest.importorskip("xgboost")
+    """Pandas categorical columns are supported for XGBoost and LightGBM models for now."""
+    lightgbm = pytest.importorskip("lightgbm")
+    treelite = pytest.importorskip("treelite", minversion="4.0")
     X = pd.DataFrame({"c": pd.Categorical(np.repeat([10, 20, 30], 20))})
     y = np.repeat([1.0, 2.0, 3.0], 20)
-    model = xgboost.XGBRegressor(n_estimators=2, enable_categorical=True).fit(X, y)
+    model = lightgbm.LGBMRegressor(n_estimators=2, verbose=-1).fit(X, y)
+    model = treelite.frontend.from_lightgbm(model.booster_)
 
     for explainer_class in [shap.TreeExplainer, shap.Explainer]:
         with pytest.raises(NotImplementedError, match="Pandas categorical columns"):
             explainer_class(model, X)
+
+
+def test_pandas_categorical_column_of_other_models_is_read_by_its_values():
+    """Other models, such as scikit-learn's, read a pandas categorical column by its values."""
+    X = pd.DataFrame(
+        {"c": pd.Categorical(np.repeat([30, 10, 20], 20), categories=[30, 10, 20]), "x": np.linspace(0, 1, 60)}
+    )
+    model = DecisionTreeRegressor(max_depth=3, random_state=0).fit(X, X["c"].astype(float) + X["x"])
+    explanation = shap.TreeExplainer(model, X)(X)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, model.predict(X), atol=1e-6)
 
 
 def test_xgboost_custom_missing_value_raises():
