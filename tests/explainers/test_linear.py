@@ -291,3 +291,77 @@ def test_linear_explainer_warns_singular_covariance():
     assert len(user_warnings) == 1, (
         f"Expected a UserWarning about singular covariance matrix but got: {[str(x.message) for x in w]}"
     )
+
+
+def test_perfect_colinear_different_scales():
+    rng = np.random.default_rng(0)
+    x0 = rng.normal(1.5, 2.0, size=500)
+    eps = rng.normal(0.0, 1.0, size=500)
+    x3 = 0.6 * x0 + 0.8 * eps
+    x4 = np.full(500, 7.0)
+
+    X_scaled = np.column_stack([x0, 10.0 * x0 + 5.0, 0.25 * x0 - 3.0, x3, x4])
+    coef_scaled = np.array([2.0, -0.1, 4.0, 1.5, 3.0])
+    intercept_scaled = 0.5
+
+    x_test_0 = np.array([1.0, -2.0, 3.5])
+    x_test_3 = np.array([0.4, -1.1, 2.2])
+    x_test_4 = np.full(3, 7.0)
+    x_test_scaled = np.column_stack([x_test_0, 10.0 * x_test_0 + 5.0, 0.25 * x_test_0 - 3.0, x_test_3, x_test_4])
+
+    np.random.seed(0)
+    exp_scaled = shap.LinearExplainer((coef_scaled, intercept_scaled), maskers.Impute(X_scaled), nsamples=200)
+    sv_scaled = exp_scaled.shap_values(x_test_scaled)
+    explanation_scaled = exp_scaled(x_test_scaled)
+    assert isinstance(explanation_scaled, shap.Explanation)
+
+    expected_preds = x_test_scaled @ coef_scaled + intercept_scaled
+    np.testing.assert_allclose(sv_scaled.sum(axis=1) + exp_scaled.expected_value, expected_preds, atol=1e-10)
+    np.testing.assert_allclose(
+        explanation_scaled.values.sum(axis=1) + explanation_scaled.base_values, expected_preds, atol=1e-10
+    )
+    np.testing.assert_allclose(sv_scaled[:, 0], sv_scaled[:, 1], atol=1e-10)
+    np.testing.assert_allclose(sv_scaled[:, 0], sv_scaled[:, 2], atol=1e-10)
+    np.testing.assert_allclose(sv_scaled[:, 4], 0.0, atol=1e-12)
+
+    X_unit = np.column_stack([x0, x0, x0, x3, x4])
+    coef_unit = np.array([2.0, -1.0, 1.0, 1.5, 3.0])
+    intercept_unit = intercept_scaled - 0.1 * 5.0 + 4.0 * (-3.0)
+    x_test_unit = np.column_stack([x_test_0, x_test_0, x_test_0, x_test_3, x_test_4])
+
+    np.random.seed(0)
+    exp_unit = shap.LinearExplainer((coef_unit, intercept_unit), maskers.Impute(X_unit), nsamples=200)
+    sv_unit = exp_unit.shap_values(x_test_unit)
+    np.testing.assert_allclose(sv_scaled, sv_unit, atol=1e-10)
+
+
+def test_perfect_colinear_cancelling_coefficients():
+    rng = np.random.default_rng(1)
+    x0 = rng.normal(0.0, 1.0, size=300)
+    X = np.column_stack([x0, 10.0 * x0 + 5.0])
+    coef = np.array([1.0, -0.1])
+    intercept = 0.5
+
+    explainer = shap.LinearExplainer((coef, intercept), maskers.Impute(X), nsamples=100)
+    x_test = np.array([[1.0, 15.0], [-2.0, -15.0]])
+
+    np.testing.assert_allclose(explainer.shap_values(x_test), 0.0, atol=1e-12)
+    explanation = explainer(x_test)
+    assert isinstance(explanation, shap.Explanation)
+    np.testing.assert_allclose(explanation.values, 0.0, atol=1e-12)
+
+
+def test_perfect_colinear_different_scales_cov_masker():
+    scale = 10.0
+    mu = np.array([1.0, scale * 1.0 + 5.0])
+    cov = np.array([[4.0, 4.0 * scale], [4.0 * scale, 4.0 * scale**2]])
+    coef = np.array([1.0, 0.0])
+
+    explainer = shap.LinearExplainer((coef, 0.0), maskers.Impute({"mean": mu, "cov": cov}), nsamples=50)
+    x_test = np.array([[3.0, scale * 3.0 + 5.0], [-1.0, scale * (-1.0) + 5.0]])
+    sv = explainer.shap_values(x_test)
+
+    expected_diff = (x_test @ coef) - explainer.expected_value
+    np.testing.assert_allclose(sv.sum(axis=1), expected_diff, atol=1e-12)
+    np.testing.assert_allclose(sv[:, 0], 0.5 * expected_diff, atol=1e-12)
+    np.testing.assert_allclose(sv[:, 1], 0.5 * expected_diff, atol=1e-12)
