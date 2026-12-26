@@ -108,6 +108,17 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
+def _check_hist_gradient_boosting_numeric_only(model: Any) -> None:
+    """Reject HistGradientBoosting models with categorical features, whose splits are bitsets on reordered columns."""
+    is_categorical = getattr(model, "is_categorical_", None)
+    # a warm-started refit can reset is_categorical_ while keeping trees with categorical splits
+    if (is_categorical is not None and np.any(is_categorical)) or any(
+        predictor.nodes["is_categorical"].any() for iteration in model._predictors for predictor in iteration
+    ):
+        emsg = "HistGradientBoosting models with categorical features are not yet supported by TreeExplainer."
+        raise NotImplementedError(emsg)
+
+
 def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
@@ -184,6 +195,8 @@ class TreeExplainer(Explainer):
             The tree based machine learning model that we want to explain.
             XGBoost, LightGBM, CatBoost, Pyspark and most tree-based
             scikit-learn models are supported.
+            HistGradientBoosting models with categorical features raise a
+            ``NotImplementedError``.
 
         data : numpy.array or pandas.DataFrame
             The background dataset to use for integrating out features.
@@ -1308,6 +1321,8 @@ class TreeEnsemble:
             # cf. GH #1028 for implementation notes
             import sklearn
 
+            _check_hist_gradient_boosting_numeric_only(model)
+
             if self.model_output == "predict":
                 self.model_output = "raw"
             self.input_dtype = sklearn.ensemble._hist_gradient_boosting.common.X_DTYPE
@@ -1331,6 +1346,8 @@ class TreeEnsemble:
         elif safe_isinstance(model, ["sklearn.ensemble.HistGradientBoostingClassifier"]):
             # cf. GH #1028 for implementation notes
             import sklearn
+
+            _check_hist_gradient_boosting_numeric_only(model)
 
             self.base_offset = model._baseline_prediction
             has_len = hasattr(self.base_offset, "__len__")

@@ -1308,6 +1308,29 @@ class TestExplainerSklearn:
         # check that SHAP values sum to model output
         assert np.abs(explanation.values.sum(1) + explanation.base_values - predicted).max() < 1e-4
 
+    @pytest.mark.parametrize(
+        "estimator",
+        [
+            sklearn.ensemble.HistGradientBoostingRegressor,
+            sklearn.ensemble.HistGradientBoostingClassifier,
+        ],
+    )
+    def test_HistGradientBoosting_categorical_features_unsupported(self, estimator, random_seed):
+        """Categorical splits are bitsets on reordered columns, so they must not silently give wrong values."""
+        rng = np.random.RandomState(random_seed)
+        X = np.c_[rng.randn(200), rng.randint(0, 5, 200), rng.randn(200)]
+        y = X[:, 0] + np.isin(X[:, 1], [1, 3]) * 3 + X[:, 2]
+        if estimator is sklearn.ensemble.HistGradientBoostingClassifier:
+            y = y > np.median(y)
+        model = estimator(categorical_features=[1], max_iter=10, warm_start=True).fit(X, y)
+        with pytest.raises(NotImplementedError, match="categorical features"):
+            shap.TreeExplainer(model)
+
+        # the refit resets is_categorical_ but keeps the first 10 trees
+        model.set_params(categorical_features=None, max_iter=20).fit(X, y)
+        with pytest.raises(NotImplementedError, match="categorical features"):
+            shap.TreeExplainer(model)
+
     def test_HistGradientBoostingRegressor(self):
         X, y = shap.datasets.diabetes()
         model = sklearn.ensemble.HistGradientBoostingRegressor(max_iter=500, max_depth=6).fit(X, y)
