@@ -3645,6 +3645,56 @@ def test_xgboost_custom_missing_value_raises():
         shap.TreeExplainer(model, X)
 
 
+@pytest.mark.parametrize(
+    "feature_perturbation, use_background",
+    [("interventional", True), ("tree_path_dependent", True), ("tree_path_dependent", False)],
+)
+@pytest.mark.parametrize("use_pool", [False, True])
+def test_catboost_values_add_up_to_the_prediction(feature_perturbation, use_background, use_pool):
+    """The trees shap parses from CatBoost must include its scale and bias."""
+    catboost = pytest.importorskip("catboost")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    y = X[:, 0] + X[:, 1] ** 2 + 5
+    model = catboost.CatBoostRegressor(iterations=20, depth=3, random_seed=0, verbose=False).fit(X, y)
+    background = None
+    if use_background:
+        background = X[:50]
+        # CatBoost's own SHAP values, used without background data, only support a scale of 1
+        model.set_scale_and_bias(2.0, model.get_scale_and_bias()[1])
+    prediction = model.predict(X[:10])
+    X_explain = catboost.Pool(X[:10]) if use_pool else X[:10]
+
+    explainer = shap.TreeExplainer(model, background, feature_perturbation=feature_perturbation)
+    if feature_perturbation == "tree_path_dependent":
+        interaction_values = explainer.shap_interaction_values(X_explain)
+        np.testing.assert_allclose(interaction_values.sum((1, 2)) + explainer.expected_value, prediction, atol=1e-5)
+    shap_values = explainer.shap_values(X_explain)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, prediction, atol=1e-5)
+    if feature_perturbation == "tree_path_dependent":
+        np.testing.assert_allclose(interaction_values.sum(2), shap_values, atol=1e-5)
+
+
+@pytest.mark.parametrize("model_class", ["CatBoost", "CatBoostClassifier"])
+def test_catboost_interaction_values_add_up_without_parsed_trees(model_class):
+    """The native interaction values need a matching expected value, also for models shap cannot parse."""
+    catboost = pytest.importorskip("catboost")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    y = np.digitize(X[:, 0] + X[:, 1] ** 2, [0, 1])
+    params = {"iterations": 20, "depth": 3, "random_seed": 0, "verbose": False, "loss_function": "MultiClass"}
+    model = catboost.CatBoost(params) if model_class == "CatBoost" else catboost.CatBoostClassifier(**params)
+    model.fit(X, y)
+    raw_prediction = model.predict(X[:10], prediction_type="RawFormulaVal")
+
+    explainer = shap.TreeExplainer(model)
+    interaction_values = explainer.shap_interaction_values(X[:10])
+    for i in range(raw_prediction.shape[1]):
+        np.testing.assert_allclose(
+            interaction_values[i].sum((1, 2)) + explainer.expected_value[i], raw_prediction[:, i], atol=1e-5
+        )
+
+
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
     lightgbm = pytest.importorskip("lightgbm")
     X = np.repeat(np.arange(57.0), 10)[:, None]
