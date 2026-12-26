@@ -91,6 +91,7 @@ class GPUTreeExplainer(TreeExplainer):
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
+        self._update_expected_value_for_tree_limit(tree_limit)
 
         model = self.model
         transform = model.get_transform()
@@ -123,7 +124,7 @@ class GPUTreeExplainer(TreeExplainer):
 
         out = self._get_shap_output(phi, flat_output)
         if check_additivity and self.model.model_output == "raw":
-            self.assert_additivity(out, self.model.predict(X))  # type: ignore[arg-type]
+            self.assert_additivity(out, self.model.predict(X, tree_limit=tree_limit))  # type: ignore[arg-type]
 
         return out
 
@@ -175,6 +176,7 @@ class GPUTreeExplainer(TreeExplainer):
         _categorical_or_custom_missing_value_unsupported(self.model, X)
         X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
+        self._update_expected_value_for_tree_limit(tree_limit)
         # run the core algorithm using the C extension
         assert_import("cext_gpu")
         phi = np.zeros((X.shape[0], X.shape[1] + 1, X.shape[1] + 1, self.model.num_outputs))
