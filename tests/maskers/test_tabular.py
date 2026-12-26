@@ -4,6 +4,8 @@ import logging
 import tempfile
 
 import numpy as np
+import pandas as pd
+import pytest
 
 import shap
 
@@ -32,6 +34,56 @@ def test_delta_masking_with_multiple_numeric_dtypes():
 
         np.testing.assert_array_equal(masked_inputs, expected_masked_inputs)
         np.testing.assert_array_equal(varying_rows, expected_varying_rows)
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.int32, np.uint8, bool])
+@pytest.mark.parametrize("as_dataframe", [False, True])
+@pytest.mark.parametrize("algorithm", ["exact", "permutation"])
+def test_integer_background_does_not_truncate_float_inputs(dtype, as_dataframe, algorithm):
+    """Float inputs must not be truncated to the dtype of an integer or boolean background (GH #5384)."""
+    background = np.array([[0, 0], [1, 1], [1, 0]], dtype=dtype)
+    x = np.array([[1.7, 2.6]])
+
+    def model(X):
+        return np.asarray(X, dtype=float).sum(axis=1)
+
+    if as_dataframe:
+        background = pd.DataFrame(background, columns=["a", "b"])
+        x = pd.DataFrame(x, columns=["a", "b"])
+
+    explanation = shap.Explainer(model, background, algorithm=algorithm, seed=0)(x)
+    assert isinstance(explanation, shap.Explanation)
+
+    expected = np.asarray(x, dtype=float) - np.asarray(background, dtype=float).mean(axis=0)
+    np.testing.assert_allclose(explanation.values.sum(axis=1) + explanation.base_values, model(x))
+    np.testing.assert_allclose(np.asarray(explanation.values, dtype=float), expected)
+
+
+@pytest.mark.parametrize("background_dtype", [bool, np.int8, np.float16])
+def test_float16_inputs_are_promoted_to_a_supported_dtype(background_dtype):
+    """float16 has no delta masking kernel, so float16 inputs are masked as float32."""
+    background = np.array([[0, 0], [1, 1]], dtype=background_dtype)
+    x = np.array([0.5, 1.5], dtype=np.float16)
+    masker = shap.maskers.Independent(background)
+
+    delta_masks = np.array([shap.utils.MaskedModel.delta_mask_noop_value, 0], dtype=np.int64)
+    (masked,), _ = masker(delta_masks, x)
+
+    assert masker.data.dtype == np.float32
+    np.testing.assert_array_equal(masked[2:], [[0.5, 0], [0.5, 1]])
+
+
+def test_integer_background_keeps_integer_inputs_exact():
+    """An integer background with integer inputs keeps its dtype, so large values are not rounded through float64."""
+    big = 2**53 + 1  # not representable as float64
+    background = np.array([[big, 0]], dtype=np.int64)
+    x = np.array([0, 1], dtype=np.int64)
+    masker = shap.maskers.Independent(background)
+
+    (masked,) = masker(np.array([False, True]), x)
+    assert masked.dtype == np.int64
+    assert masked[0, 0] == big
+    assert masker.data.dtype == np.int64
 
 
 def test_serialization_independent_masker_dataframe():
