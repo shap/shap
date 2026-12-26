@@ -148,6 +148,9 @@ class PermutationExplainer(Explainer):
         if max_evals == "auto":
             max_evals = 10 * 2 * len(fm)
 
+        if isinstance(max_evals, bool) or not isinstance(max_evals, (int, np.integer)):
+            raise ValueError(f"max_evals must be 'auto' or an integer, got {max_evals!r}!")
+
         # compute any custom clustering for this row
         row_clustering = None
         if getattr(self.masker, "clustering", None) is not None:
@@ -168,6 +171,10 @@ class PermutationExplainer(Explainer):
         masks = np.zeros(2 * ninds + 1, dtype=int)
         masks[0] = MaskedModel.delta_mask_noop_value
         npermutations = max_evals // len(masks)
+        if ninds > 0 and npermutations < 1:
+            raise ValueError(
+                f"max_evals={max_evals} is too low for the Permutation explainer, it must be at least 2 * num_features + 1 = {2 * len(inds) + 1}!"
+            )
         row_values = None
         row_values_history = None
         history_pos = 0
@@ -210,11 +217,6 @@ class PermutationExplainer(Explainer):
                     row_values_history[history_pos, inds] = forward  # type: ignore[index]
                     row_values_history[history_pos + 1, inds] = backward  # type: ignore[index]
                 history_pos += 2
-
-            if npermutations == 0:
-                raise ValueError(
-                    f"max_evals={max_evals} is too low for the Permutation explainer, it must be at least 2 * num_features + 1 = {2 * len(inds) + 1}!"
-                )
 
             expected_value = outputs[0]
 
