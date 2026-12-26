@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import functools
 import io
 import json
 import os
@@ -25,6 +26,7 @@ from ..utils._exceptions import (
     InvalidMaskerError,
     InvalidModelError,
 )
+from ..utils._general import align_to_background, match_background_columns
 from ..utils._legacy import DenseData
 from ..utils._warnings import ExperimentalWarning
 from ._explainer import Explainer
@@ -437,8 +439,12 @@ class TreeExplainer(Explainer):
         start_time = time.time()
 
         feature_names: Any
+        columns = getattr(getattr(self, "masker", None), "background_columns", None)
         if isinstance(X, pd.DataFrame):
             feature_names = list(X.columns)
+        # GPUTreeExplainer overrides shap_values without the reordering, so it keeps the background's names
+        elif hasattr(self.shap_values, "__wrapped__") and align_to_background(X, columns)[1] is not None:
+            feature_names = list(X.index)  # a reordered row: the values come back in its order
         else:
             feature_names = getattr(self, "data_feature_names", None)
 
@@ -647,6 +653,7 @@ class TreeExplainer(Explainer):
             return out  # type: ignore[return-value]
         return None
 
+    @match_background_columns
     def shap_values(
         self,
         X: Any,
@@ -842,6 +849,7 @@ class TreeExplainer(Explainer):
             out = [-out, out]  # type: ignore[assignment]
         return out
 
+    @functools.partial(match_background_columns, feature_axes=2)
     def shap_interaction_values(
         self,
         X: npt.NDArray[Any] | pd.DataFrame | Any,
