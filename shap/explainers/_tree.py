@@ -922,8 +922,10 @@ class TreeExplainer(Explainer):
             else:
                 self.expected_value = phi[0, -1, -1]
                 return phi[:, :-1, :-1]
-        elif (self.model.model_type == "catboost") and (
-            self.feature_perturbation == "tree_path_dependent"
+        elif (
+            self.model.model_type == "catboost"
+            and self.feature_perturbation == "tree_path_dependent"
+            and self.data is None
         ):  # thanks again to the CatBoost team for implementing this...
             assert tree_limit == -1, "tree_limit is not yet supported for CatBoost models!"
             import catboost
@@ -931,16 +933,14 @@ class TreeExplainer(Explainer):
             if not isinstance(X, catboost.Pool):
                 X = catboost.Pool(X, cat_features=self.model.cat_feature_indices)
             phi = self.model.original_model.get_feature_importance(data=X, fstr_type="ShapInteractionValues")
-            # note we pull off the last column and keep it as our expected_value
+            # CatBoost does not return its base value with the interaction values, so we take the
+            # difference between the raw prediction and the sum of the interaction values
+            raw_prediction = self.model.original_model.predict(X, prediction_type="RawFormulaVal")
             if len(phi.shape) == 4:
-                self.expected_value = getattr(
-                    self,
-                    "expected_value",
-                    [phi[0, i, -1, -1] for i in range(phi.shape[1])],
-                )
+                self.expected_value = [raw_prediction[0, i] - phi[0, i, :-1, :-1].sum() for i in range(phi.shape[1])]
                 return [phi[:, i, :-1, :-1] for i in range(phi.shape[1])]  # type: ignore[return-value]
             else:
-                self.expected_value = getattr(self, "expected_value", phi[0, -1, -1])
+                self.expected_value = raw_prediction[0] - phi[0, :-1, :-1].sum()
                 return phi[:, :-1, :-1]
 
         _categorical_or_custom_missing_value_unsupported(self.model, X)
@@ -1581,6 +1581,7 @@ class TreeEnsemble:
             try:
                 cb_loader = CatBoostTreeModelLoader(model)
                 self.trees = cb_loader.get_trees(data=data, data_missing=data_missing)
+                self.base_offset = cb_loader.bias
             except Exception:
                 self.trees = None  # we get here because the cext can't handle categorical splits yet
         elif safe_isinstance(model, "catboost.core.CatBoostClassifier"):
@@ -1591,6 +1592,7 @@ class TreeEnsemble:
             try:
                 cb_loader = CatBoostTreeModelLoader(model)
                 self.trees = cb_loader.get_trees(data=data, data_missing=data_missing)
+                self.base_offset = cb_loader.bias
             except Exception:
                 self.trees = None  # we get here because the cext can't handle categorical splits yet
             self.tree_output = "log_odds"
@@ -1834,6 +1836,9 @@ class TreeEnsemble:
             sure that the output of this method is not modified later on.
 
         """
+        if safe_isinstance(X, "catboost.core.Pool"):
+            X = np.asarray(X.get_features(), dtype=self.input_dtype)  # type: ignore[union-attr]
+
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
@@ -2692,6 +2697,12 @@ class CatBoostTreeModelLoader:
         self.num_trees = len(self.loaded_cb_model["oblivious_trees"])
         self.max_depth = self.loaded_cb_model["model_info"]["params"]["tree_learner_options"]["depth"]
 
+        # CatBoost predicts scale * (sum of the leaf values) + bias
+        scale, bias = self.loaded_cb_model.get("scale_and_bias", [1.0, [0.0]])
+        self.scale = float(scale)
+        bias = np.ravel(np.asarray(bias, dtype=float))
+        self.bias = bias[0] if len(bias) == 1 else bias
+
     def get_trees(
         self,
         data: npt.NDArray[Any] | None = None,
@@ -2714,7 +2725,7 @@ class CatBoostTreeModelLoader:
                     leaf_weights_unraveled[2 * index + 1] + leaf_weights_unraveled[2 * index + 2]
                 )
 
-            leaf_values = self.loaded_cb_model["oblivious_trees"][tree_index]["leaf_values"]
+            leaf_values = [self.scale * v for v in self.loaded_cb_model["oblivious_trees"][tree_index]["leaf_values"]]
             leaf_values_unraveled = [0] * (len(leaf_values) - 1) + leaf_values
 
             children_left = [i * 2 + 1 for i in range(len(leaf_values) - 1)]
