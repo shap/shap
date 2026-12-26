@@ -59,3 +59,18 @@ def test_partition_tree_shuffle_respects_tree_and_mask():
 
     assert set(indexes) == {0, 2, 3}
     assert abs(np.where(indexes == 2)[0][0] - np.where(indexes == 3)[0][0]) == 1
+
+
+def test_hclust_abs_correlation_groups_anti_correlated_features():
+    """Regression test for https://github.com/shap/shap/issues/4134."""
+    rs = np.random.RandomState(0)
+    base = rs.randn(200)
+    # features 0 and 1 are near identical, 2 is their mirror image, 3 is independent noise
+    X = np.column_stack([base, base + rs.randn(200) * 1e-6, -base, rs.randn(200)])
+
+    by_abs = hclust(X, metric="abs_correlation", random_state=0)
+    by_corr = hclust(X, metric="correlation", random_state=0)
+
+    # column 2 of a linkage matrix holds the merge distances
+    np.testing.assert_allclose(by_abs[:2, 2], 0, atol=1e-6)
+    assert by_corr[1, 2] > 0.5  # plain correlation keeps the mirrored feature apart
