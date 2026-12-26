@@ -376,6 +376,8 @@ class TreeExplainer(Explainer):
                 # build the ensemble again, so that the node weights are computed from the preprocessed background
                 self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
 
+        # the tree_limit that the expected value of model_output="log_loss" uses (None for the default trees)
+        self._log_loss_tree_limit: int | None = None
         self.expected_value = self._expected_value_of_trees(None)
         # the expected value of the default trees, restored when a call with a tree_limit is followed by one without
         self.full_tree_expected_value = self.expected_value
@@ -403,12 +405,18 @@ class TreeExplainer(Explainer):
         return expected_value
 
     def __dynamic_expected_value(self, y: npt.NDArray[Any]) -> npt.NDArray[Any]:
-        """This computes the expected value conditioned on the given label value."""
-        return self.model.predict(self.data, np.ones(self.data.shape[0]) * y).mean(0)  # type: ignore[union-attr]
+        """This computes the expected value conditioned on the given label value.
+
+        It uses the trees of the last call to ``shap_values``, like the SHAP values it belongs to.
+        """
+        labels = np.ones(self.data.shape[0]) * y  # type: ignore[union-attr]
+        return self.model.predict(self.data, labels, tree_limit=self._log_loss_tree_limit).mean(0)  # type: ignore[arg-type, union-attr]
 
     def _update_expected_value_for_tree_limit(self, tree_limit: int) -> None:
         """Set ``expected_value`` to the expected value of the trees that ``tree_limit`` selects."""
         if self.model.model_output == "log_loss":
+            # the expected value depends on the label, so it stays a function of the label
+            self._log_loss_tree_limit = tree_limit
             return
         if tree_limit == self._number_of_trees(None):
             self.expected_value = self.full_tree_expected_value
