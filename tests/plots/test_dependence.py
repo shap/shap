@@ -1,4 +1,6 @@
+import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import pytest
 
 import shap
@@ -41,3 +43,32 @@ def test_dependence_use_line_collection_bug():
         shap_values=shap_values[:1, :],  # type: ignore[call-overload]
         show=False,
     )
+
+
+def test_partial_dependence_plot_custom_ax_subplot_grid():
+    """Each feature is drawn on its own axes when ``ax`` is passed (GH 3206)."""
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(50, 4)), columns=["a", "b", "c", "d"])
+
+    def model(df):
+        values = df.values if hasattr(df, "values") else df
+        return values[:, 0] + 2 * values[:, 1] - values[:, 2] + 0.5 * values[:, 3]
+
+    fig, axes = plt.subplots(2, 2)
+    for ax, feature in zip(axes.flat, X.columns, strict=True):
+        shap.partial_dependence_plot(
+            feature,
+            model,
+            X,
+            model_expected_value=True,
+            feature_expected_value=True,
+            ice=False,
+            show=False,
+            ax=ax,
+        )
+
+    for ax, feature in zip(axes.flat, X.columns, strict=True):
+        assert ax.get_xlabel() == feature
+        # partial dependence line plus expected-value reference lines
+        assert len(ax.get_lines()) >= 3
+    plt.close(fig)
