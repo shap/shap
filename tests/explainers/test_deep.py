@@ -297,6 +297,23 @@ def test_tf_deep_multi_inputs_multi_outputs():
     )
 
 
+def test_tf_ranked_outputs_multiple_inputs():
+    tf = pytest.importorskip("tensorflow")
+
+    inputs = [tf.keras.Input(shape=(1,)), tf.keras.Input(shape=(1,))]
+    output = tf.keras.layers.Dense(3, use_bias=False)(tf.keras.layers.concatenate(inputs))
+    model = tf.keras.Model(inputs, output)
+    model.set_weights([np.array([[1, 0, -1], [0, 2, -1]], dtype=np.float32)])
+    background = np.array([[1, 0], [1, 2]], dtype=np.float32)
+    x = np.array([[6, 1], [1, 4], [-3, -2]], dtype=np.float32)
+    explainer = shap.DeepExplainer(model, np.split(background, 2, axis=1))
+
+    values, indices = explainer.shap_values(np.split(x, 2, axis=1), ranked_outputs=1)
+
+    np.testing.assert_array_equal(indices, [[0], [1], [2]])
+    np.testing.assert_allclose(values[0].sum(1) + values[1].sum(1), [[5], [6], [7]])
+
+
 #######################
 # Torch related tests #
 #######################
@@ -318,6 +335,30 @@ TORCH_DEVICES = [
     "cpu",
     pytest.param("cuda", marks=pytest.mark.skipif(not _torch_cuda_available(), reason="cuda unavailable (with torch)")),
 ]
+
+
+@pytest.mark.parametrize("torch_device", TORCH_DEVICES)
+def test_pytorch_ranked_outputs(torch_device):
+    torch = pytest.importorskip("torch")
+
+    model = torch.nn.Linear(2, 3, device=torch_device)
+    with torch.no_grad():
+        model.weight.copy_(torch.tensor([[1.0, 0.0], [0.0, 2.0], [-1.0, -1.0]]))
+        model.bias.zero_()
+    background = torch.tensor([[1.0, 0.0], [1.0, 2.0]], device=torch_device)
+    x = torch.tensor([[6.0, 1.0], [1.0, 4.0], [-3.0, -2.0]], device=torch_device)
+    explainer = shap.DeepExplainer(model, background)
+
+    values, indices = explainer.shap_values(x, ranked_outputs=2)
+
+    np.testing.assert_array_equal(indices.cpu().numpy(), [[0, 1], [1, 0], [2, 0]])
+    np.testing.assert_allclose(values.sum(1), [[5, 0], [6, 0], [7, -4]])
+
+    # Changing the second-ranked output invalidates its background mean.
+    with torch.no_grad():
+        model.bias[1] += 1
+    with pytest.raises(AssertionError, match="do not sum up"):
+        explainer.shap_values(x[:1], ranked_outputs=2)
 
 
 @pytest.mark.parametrize("torch_device", TORCH_DEVICES)
