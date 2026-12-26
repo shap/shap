@@ -1,5 +1,6 @@
 from importlib.metadata import entry_points
 
+from . import other
 from ._additive import AdditiveExplainer
 from ._coalition import CoalitionExplainer
 from ._deep import DeepExplainer
@@ -43,6 +44,7 @@ Sampling = SamplingExplainer
 Tree = TreeExplainer
 
 __all__ = [
+    "other",
     "AdditiveExplainer",
     "DeepExplainer",
     "ExactExplainer",

@@ -25,6 +25,7 @@ dependencies = [
   'packaging>20.9',
   'slicer==0.0.8',
   'cloudpickle',
+  'lazy-loader>=0.4',
 ]
 classifiers = [
   "Operating System :: Microsoft :: Windows",
@@ -197,6 +198,7 @@ module = [
   "cloudpickle",
   "cv2",
   "IPython.*",
+  "lazy_loader",
   "lightgbm.*",
   "lime.*",
   "pandas",
