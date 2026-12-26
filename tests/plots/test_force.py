@@ -150,3 +150,78 @@ def test_flipud_reverses_clust_order():
         f"Higher-prediction sample should come first (lower simIndex), "
         f"got simIndex_high={sim_high}, simIndex_low={sim_low}"
     )
+
+
+def test_force_matplotlib_ax_subplot():
+    """Passing a custom ax with matplotlib=True draws onto that subplot, returns it, and preserves figsize."""
+    rs = np.random.RandomState(0)
+    base = 0.5
+    contribution = rs.randn(5)
+    names = [f"f{i}" for i in range(5)]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 4))
+    size_before = tuple(fig.get_size_inches())
+
+    ret = shap.plots.force(base, contribution, names, matplotlib=True, show=False, ax=ax1)
+
+    assert ret is ax1
+    assert tuple(fig.get_size_inches()) == size_before
+    assert ax1.patches and ax1.texts and ax1.images
+    assert not ax2.lines and not ax2.patches and not ax2.collections and not ax2.texts and not ax2.images
+    plt.close("all")
+
+
+def test_force_matplotlib_ax_logit_link():
+    """Force plot with link='logit' applies logit scale on the supplied axes only."""
+    rs = np.random.RandomState(1)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 4))
+
+    ret = shap.plots.force(
+        0.1,
+        rs.randn(4) * 0.2,
+        [f"f{i}" for i in range(4)],
+        link="logit",
+        matplotlib=True,
+        show=False,
+        ax=ax1,
+    )
+
+    assert ret is ax1
+    assert ax1.get_xscale() == "logit"
+    assert ax2.get_xscale() == "linear"
+    plt.close("all")
+
+
+def test_force_matplotlib_default_ax_returns_new_figure():
+    """With ax=None and show=False, each force(matplotlib=True) call draws on a new figure and returns it."""
+    names = ["a", "b"]
+    values = np.array([-0.5, 0.2])
+
+    first = shap.plots.force(0.5, values, names, matplotlib=True, figsize=(16, 3), show=False)
+    second = shap.plots.force(0.5, values, names, matplotlib=True, show=False)
+
+    assert isinstance(first, plt.Figure)
+    assert isinstance(second, plt.Figure)
+    assert first is not second
+    assert tuple(first.get_size_inches()) == pytest.approx((16, 3))
+    plt.close("all")
+
+
+@pytest.mark.parametrize("scale", ["log", "logit"])
+def test_force_matplotlib_ax_resets_scale(scale):
+    """A supplied axes with a non-linear x scale is reset for an identity link force plot."""
+    fig, ax = plt.subplots()
+    ax.set_xscale(scale)
+
+    shap.plots.force(-1.0, np.array([-0.5, 0.2]), ["a", "b"], matplotlib=True, show=False, ax=ax)
+
+    assert ax.get_xscale() == "linear"
+    plt.close("all")
+
+
+def test_force_ax_without_matplotlib_raises():
+    """Passing ax when matplotlib=False raises a clear ValueError."""
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match="only supported when `matplotlib=True`"):
+        shap.plots.force(0.5, np.array([0.1, -0.2]), ["a", "b"], matplotlib=False, ax=ax)
+    plt.close("all")

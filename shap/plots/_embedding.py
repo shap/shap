@@ -6,7 +6,7 @@ from . import colors
 from ._labels import labels
 
 
-def embedding(ind, shap_values, feature_names=None, method="pca", alpha=1.0, show=True):
+def embedding(ind, shap_values, feature_names=None, method="pca", alpha=1.0, show=True, ax: plt.Axes | None = None):
     """Use the SHAP values as an embedding which we project to 2D for visualization.
 
     Parameters
@@ -33,6 +33,20 @@ def embedding(ind, shap_values, feature_names=None, method="pca", alpha=1.0, sho
         The transparency of the data points (between 0 and 1). This can be useful to
         show the density of the data points when using a large dataset.
 
+    show : bool
+        Whether :external+mpl:func:`matplotlib.pyplot.show()` is called before returning.
+        Setting this to ``False`` allows the plot to be customized further after it
+        has been created.
+
+    ax : matplotlib Axes, optional
+        Axes object to draw the plot onto, otherwise uses the current Axes.
+
+    Returns
+    -------
+    ax : matplotlib Axes
+        Returns the :external+mpl:class:`~matplotlib.axes.Axes` object with the plot drawn onto it. Only
+        returned if ``show=False``.
+
     """
     if feature_names is None:
         feature_names = [labels["FEATURE"] % str(i) for i in range(shap_values.shape[1])]
@@ -54,16 +68,29 @@ def embedding(ind, shap_values, feature_names=None, method="pca", alpha=1.0, sho
     else:
         print("Unsupported embedding method:", method)
 
-    plt.scatter(embedding_values[:, 0], embedding_values[:, 1], c=cvals, cmap=colors.red_blue, alpha=alpha, linewidth=0)
-    plt.axis("off")
+    created_ax = ax is None
+    if created_ax:
+        ax = plt.gca()
+    assert ax is not None
+    fig = ax.get_figure()
+    assert fig is not None
+
+    sc = ax.scatter(
+        embedding_values[:, 0], embedding_values[:, 1], c=cvals, cmap=colors.red_blue, alpha=alpha, linewidth=0
+    )
+    ax.axis("off")
     # plt.title(feature_names[ind])
-    cb = plt.colorbar()
+    cb = fig.colorbar(sc, ax=ax)
     cb.set_label("SHAP value for\n" + fname, size=13)
     cb.outline.set_visible(False)  # type: ignore
 
-    plt.gcf().set_size_inches(7.5, 5)
-    bbox = cb.ax.get_window_extent().transformed(plt.gcf().dpi_scale_trans.inverted())
-    cb.ax.set_aspect((bbox.height - 0.7) * 10)
+    if created_ax:
+        plt.gcf().set_size_inches(7.5, 5)
+    bbox = cb.ax.get_window_extent().transformed(fig.dpi_scale_trans.inverted())  # type: ignore[union-attr]
+    if bbox.height > 0.7:
+        cb.ax.set_aspect((bbox.height - 0.7) * 10)
     cb.set_alpha(1)
     if show:
         plt.show()
+    else:
+        return ax
