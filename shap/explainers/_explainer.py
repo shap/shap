@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import time
+from collections import deque
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -59,6 +60,19 @@ def _aligned_column_order(input_names: list, background_names: list) -> list[int
     """
     if len(input_names) != len(background_names):
         return None
+    if all(type(x) in (str, int) for x in (*input_names, *background_names)):
+        # Linear path for plain str/int labels, which covers typical wide
+        # frames. Other label types keep the scan below so matching
+        # behaviour is unchanged.
+        queues: dict = {}
+        for pos, name in enumerate(input_names):
+            queues.setdefault(name, deque()).append(pos)
+        order = []
+        for name in background_names:
+            if not queues.get(name):
+                return None
+            order.append(queues[name].popleft())
+        return order
     unused = list(range(len(input_names)))
     order = []
     for name in background_names:
