@@ -1510,6 +1510,7 @@ class TreeEnsemble:
             assert_import("lightgbm")
             self.model_type = "lightgbm"
             self.original_model = model
+            self.num_stacked_models = self.original_model.num_model_per_iteration()
             tree_info = self.original_model.dump_model()["tree_info"]
             try:
                 self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
@@ -1560,9 +1561,9 @@ class TreeEnsemble:
         elif safe_isinstance(model, "lightgbm.sklearn.LGBMClassifier"):
             assert_import("lightgbm")
             self.model_type = "lightgbm"
-            if model.n_classes_ > 2:
-                self.num_stacked_models = model.n_classes_
             self.original_model = model.booster_
+            # Two classes can mean one binary margin or two multiclass margins.
+            self.num_stacked_models = self.original_model.num_model_per_iteration()
             tree_info = self.original_model.dump_model()["tree_info"]
             try:
                 self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
