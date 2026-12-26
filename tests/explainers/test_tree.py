@@ -1763,6 +1763,40 @@ class TestExplainerLightGBM:
         # check that SHAP values sum to model output
         assert np.abs(explanation.values.sum(1) + explanation.base_values - predicted).max() < 1e-4
 
+    @pytest.mark.parametrize(("num_class", "use_sklearn_api"), [(3, False), (2, False), (2, True)])
+    def test_lightgbm_multiclass_keeps_class_axis(self, num_class, use_sklearn_api):
+        """Keep one output per class for multiclass Boosters, including two classes (GH #2750 and #3743)."""
+        lightgbm = pytest.importorskip("lightgbm")
+
+        X, y = sklearn.datasets.load_iris(return_X_y=True)
+        X, y = X[y < num_class], y[y < num_class]
+        params = {"objective": "multiclass", "num_class": num_class, "num_threads": 1, "verbosity": -1}
+        if use_sklearn_api:
+            model = lightgbm.LGBMClassifier(n_estimators=5, **params).fit(X, y)
+            booster = model.booster_
+        else:
+            model = booster = lightgbm.train(params, lightgbm.Dataset(X, label=y), num_boost_round=5)
+
+        background, X_test = X[::5], X[1::10]
+
+        # With a background dataset, each class adds up to its own raw margin.
+        explainer = shap.TreeExplainer(model, background)
+        shap_values = explainer.shap_values(X_test)
+        assert shap_values.shape == (*X_test.shape, num_class)
+        baseline = booster.predict(background, raw_score=True).mean(axis=0)
+        np.testing.assert_allclose(explainer.expected_value, baseline, atol=1e-6)
+        np.testing.assert_allclose(
+            shap_values.sum(axis=1) + baseline, booster.predict(X_test, raw_score=True), atol=1e-6
+        )
+
+        # Without a background, interaction rows sum to the native LightGBM contributions.
+        explainer = shap.TreeExplainer(model)
+        interaction_values = explainer.shap_interaction_values(X_test)
+        assert interaction_values.shape == (*X_test.shape, X_test.shape[1], num_class)
+        contribs = booster.predict(X_test, pred_contrib=True).reshape(len(X_test), num_class, -1)
+        np.testing.assert_allclose(interaction_values.sum(axis=2), contribs[:, :, :-1].swapaxes(1, 2), atol=1e-6)
+        np.testing.assert_allclose(explainer.expected_value, contribs[0, :, -1], atol=1e-6)
+
     # def test_lightgbm_ranking(self):
     #     try:
     #         import lightgbm
