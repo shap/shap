@@ -212,7 +212,7 @@ class LinearExplainer(Explainer):
                                 UserWarning,
                                 stacklevel=2,
                             )
-                    self.cov = np.cov(data, rowvar=False)
+                    self.cov = np.atleast_2d(np.cov(data, rowvar=False))
         # print(self.coef, self.mean.flatten(), self.intercept)
         # Note: mean can be numpy.matrixlib.defmatrix.matrix or numpy.matrix type depending on numpy version
         if issparse(self.mean) or str(type(self.mean)).endswith("matrix'>"):
@@ -233,6 +233,8 @@ class LinearExplainer(Explainer):
 
         # if needed, estimate the transform matrices
         if self.feature_perturbation == "correlation_dependent":
+            if np.ndim(self.cov) == 0:
+                self.cov = np.atleast_2d(self.cov)
             self.valid_inds = np.where(np.diag(self.cov) > 1e-8)[0]
             self.mean = self.mean[self.valid_inds]
             self.cov = self.cov[:, self.valid_inds][self.valid_inds, :]
@@ -465,15 +467,18 @@ class LinearExplainer(Explainer):
                 raise InvalidFeaturePerturbationError(
                     "Only feature_perturbation = 'interventional' is supported for sparse data"
                 )
+            is_1d = len(X.shape) == 1
+            X_2d = X.reshape(1, -1) if is_1d else X
             phi = (
-                np.matmul(np.matmul(X[:, self.valid_inds], self.avg_proj.T), self.x_transform.T) - self.mean_transformed
+                np.matmul(np.matmul(X_2d[:, self.valid_inds], self.avg_proj.T), self.x_transform.T)
+                - self.mean_transformed
             )
             phi = np.matmul(phi, self.avg_proj)
 
             full_phi = np.zeros((phi.shape[0], self.M))
             full_phi[:, self.valid_inds] = phi
 
-            return full_phi
+            return full_phi[0] if is_1d else full_phi
 
         elif self.feature_perturbation == "interventional":
             if issparse(X):
