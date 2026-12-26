@@ -1,9 +1,12 @@
 """Tests for Explainer class."""
 
+import numpy as np
+import pandas as pd
 import pytest
 import sklearn
 
 import shap
+from shap.explainers._explainer import _aligned_column_order
 
 
 def test_explainer_to_permutationexplainer():
@@ -162,3 +165,36 @@ def test_explainer_dataframe_numeric_and_missing_column_labels():
 
         np.testing.assert_allclose(shuffled.values, normal.values)
         np.testing.assert_allclose(shuffled.base_values, normal.base_values)
+
+
+class _StrSub(str):
+    pass
+
+
+class _Unhashable:
+    __hash__ = None
+
+
+_U = _Unhashable()
+
+
+@pytest.mark.parametrize(
+    "inp, bg, expected",
+    [
+        ([1, 0], [False, True], None),
+        ([True, False], [0, 1], None),
+        ([np.int64(1), np.int64(0)], [np.False_, np.True_], None),
+        ([1.0, 0.0], [False, True], None),
+        ([True, False], [False, True], [1, 0]),
+        ([np.True_, np.False_], [False, True], [1, 0]),
+        ([1.0, 0.0], [0, 1], [1, 0]),
+        ([0, False], [False, 0], [1, 0]),
+        ([True, 1, True], [1, True, True], [1, 0, 2]),
+        (["b", _StrSub("a")], ["a", "b"], [1, 0]),
+        ([_U, "a"], ["a", _U], [1, 0]),
+        ([np.nan, None, pd.NA, pd.NaT], [pd.NaT, pd.NA, None, np.nan], [3, 2, 1, 0]),
+        ([None], [np.nan], None),
+    ],
+)
+def test_aligned_column_order_label_types(inp, bg, expected):
+    assert _aligned_column_order(inp, bg) == expected

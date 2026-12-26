@@ -38,12 +38,16 @@ def _labels_match(left: Any, right: Any) -> bool:
 
     Compares by value, so numerically equal labels of different types match
     (0 and 0.0, as in pandas), while distinct missing labels (None versus
-    NaN) do not. Labels whose equality is not a plain bool never match.
+    NaN) do not, and booleans never match numbers. Labels whose equality
+    is not a plain bool never match.
     """
     left_missing = _missing_label_kind(left)
     right_missing = _missing_label_kind(right)
     if left_missing is not None or right_missing is not None:
         return left_missing is not None and left_missing == right_missing
+    # bool is an int subclass, but keep boolean labels distinct from numbers
+    if isinstance(left, (bool, np.bool_)) != isinstance(right, (bool, np.bool_)):
+        return False
     try:
         result = left == right
     except Exception:
