@@ -1,12 +1,65 @@
 """Unit tests for the Permutation explainer."""
 
+import io
 import pickle
+from functools import partial
 
 import numpy as np
+import pytest
 
 import shap
 
 from . import common
+
+
+@pytest.mark.parametrize("clustered", [False, True])
+def test_permutation_seed_reproducibility(clustered):
+    # A three-way interaction depends on permutation order even with reverse sampling.
+    def model(x):
+        return np.prod(x, axis=1)
+
+    background = np.zeros((1, 3))
+    tree = np.array([[0, 1, 0.5, 2], [3, 2, 1, 3]])
+    masker = shap.maskers.Partition(background, clustering=tree) if clustered else background
+    rows = np.ones((8, 3))
+    explainer = shap.PermutationExplainer(model, masker, seed=0)
+
+    def explain(estimator: shap.PermutationExplainer):
+        result = estimator(rows, max_evals=7)
+        assert isinstance(result, shap.Explanation)
+        return result.values
+
+    values = explain(explainer)
+    np.testing.assert_array_equal(values.sum(axis=1), model(rows))
+    # Identical rows must not restart the stream at each row.
+    assert len(np.unique(values, axis=0)) > 1
+    np.testing.assert_array_equal(explain(explainer), values)
+
+    stream = io.BytesIO()
+    explainer.save(stream)
+    stream.seek(0)
+    restored = shap.Explainer.load(stream)
+    assert isinstance(restored, shap.PermutationExplainer)
+    assert restored.seed == 0
+    np.testing.assert_array_equal(explain(restored), values)
+
+
+def test_permutation_legacy_pickle_without_seed():
+    explainer = shap.PermutationExplainer(partial(np.sum, axis=1), np.zeros((1, 3)))
+    # Older Python pickles have no seed in their instance state.
+    del explainer.seed
+    restored = pickle.loads(pickle.dumps(explainer))
+
+    result = restored(np.ones((1, 3)), max_evals=7)
+    np.testing.assert_array_equal(result.values, np.ones((1, 3)))
+    restored.save(io.BytesIO())
+
+
+def test_permutation_preserves_global_random_state():
+    state = np.random.get_state()
+    explainer = shap.PermutationExplainer(lambda x: x.sum(axis=1), np.zeros((1, 3)), seed=42)
+    explainer(np.ones((1, 3)), max_evals=7)
+    np.testing.assert_equal(np.random.get_state(), state)
 
 
 def test_exact_second_order():

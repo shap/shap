@@ -31,6 +31,8 @@ def partition_tree_shuffle(
     indexes: npt.NDArray[Any],
     index_mask: npt.NDArray[np.bool_],
     partition_tree: npt.NDArray[Any],
+    *,
+    rng: np.random.RandomState | None = None,
 ) -> None:
     """Randomly shuffle the indexes in a way that is consistent with the given partition tree.
 
@@ -42,10 +44,13 @@ def partition_tree_shuffle(
         A bool mask of which indexes we want to include in the shuffled list.
     partition_tree: np.array
         The partition tree we should follow.
+    rng: numpy.random.RandomState, optional
+        Random stream for branch swaps. Defaults to NumPy's global random state.
 
     """
     M = len(index_mask)
-    switches = np.random.randn(partition_tree.shape[0]) < 0
+    randn = np.random.randn if rng is None else rng.randn
+    switches = randn(partition_tree.shape[0]) < 0
     _pt_shuffle_rec(partition_tree.shape[0] - 1, indexes, index_mask, partition_tree, M, 0, switches)
 
 
