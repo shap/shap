@@ -400,6 +400,22 @@ def test_non_numeric():
     assert not shap.KernelExplainer.not_equal(np.array([2**53]), np.array([[float(2**53)]]))
 
 
+def test_kernel_duplicate_sparse_entries_do_not_hide_an_empty_row():
+    """Two stored values in the first row must not count as two nonzero rows."""
+    background = scipy.sparse.csr_matrix(([1.0, 1.0], [0, 0], [0, 2, 2]), shape=(2, 1))
+    x = scipy.sparse.lil_matrix([[2.0]])
+
+    def model(data):
+        return np.asarray(data.sum(axis=1)).ravel()
+
+    explainer = shap.KernelExplainer(model, background)
+    np.testing.assert_array_equal(explainer.varying_groups(x), [0])
+    # The prediction is 2 and the mean of the two background predictions is 1.
+    np.testing.assert_allclose(explainer.shap_values(x), [[1.0]])
+    np.testing.assert_array_equal(background.indptr, [0, 2, 2])
+    np.testing.assert_array_equal(background.data, [1.0, 1.0])
+
+
 @pytest.mark.parametrize("sparse", [False, True])
 @pytest.mark.parametrize("x_value", [1.5, 1 - 5e-9])
 def test_kernel_integer_background_keeps_float_instance_values(sparse, x_value):

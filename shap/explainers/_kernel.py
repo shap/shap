@@ -614,12 +614,18 @@ class KernelExplainer(Explainer):
             varying_indices = []  # type: ignore[assignment]
             # go over all nonzero columns in background and evaluation data
             # if both background and evaluation are zero, the column does not vary
-            varying_indices = np.unique(np.union1d(self.data.data.nonzero()[1], x.nonzero()[1]))
+            background = self.data.data
+            # Multiple stored entries for one coordinate are still one row. Sum them before
+            # finding nonzeros so duplicates cannot hide an implicit zero in another row.
+            if scipy.sparse.issparse(background) and not background.has_canonical_format:
+                background = background.copy()
+                background.sum_duplicates()
+            varying_indices = np.unique(np.union1d(background.nonzero()[1], x.nonzero()[1]))
             remove_unvarying_indices = []
             for i in range(len(varying_indices)):
                 varying_index = varying_indices[i]
                 # now verify the nonzero values do vary
-                data_rows = self.data.data[:, [varying_index]]
+                data_rows = background[:, [varying_index]]
                 nonzero_rows = data_rows.nonzero()[0]
 
                 if nonzero_rows.size > 0:
