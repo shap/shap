@@ -69,6 +69,7 @@ class Composite(Masker):
         pos = 0
         for i, masker in enumerate(self.maskers):
             out.extend(masker.mask_shapes(*args[pos : pos + self.arg_counts[i]]))  # type: ignore[attr-defined]
+            pos += self.arg_counts[i]
         return out
 
     def data_transform(self, *args: Any) -> list[Any]:
@@ -147,4 +148,5 @@ def joint_clustering(self: Composite, *args: Any) -> Any:
             raise NotImplementedError(
                 "Joining two non-trivial clusterings is not yet implemented in the Composite masker!"
             )
+        arg_pos += self.arg_counts[i]
     return single_clustering
