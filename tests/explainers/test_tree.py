@@ -3725,6 +3725,12 @@ def test_lightgbm_zero_as_missing():
     shap_values = path_dependent.shap_values(X_explain)
     np.testing.assert_allclose(shap_values.sum(1) + path_dependent.expected_value, margin(X_explain), atol=1e-5)
 
+    # LightGBM reads every value within 1e-35 of 0 as 0
+    X_near_zero = np.tile(X_explain[:1], (6, 1))
+    X_near_zero[:, 2] = [1e-40, -1e-36, 1e-35, 1.1e-35, -1e-34, 1e-30]
+    shap_values = explainer.shap_values(X_near_zero)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, margin(X_near_zero), atol=1e-5)
+
 
 @pytest.mark.parametrize("model_class", [GradientBoostingRegressor, RandomForestRegressor])
 @pytest.mark.parametrize(

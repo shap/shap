@@ -1898,8 +1898,13 @@ class TreeEnsemble:
             X = X.astype(self.input_dtype)
 
         if self.missing_value is not None:
-            # the model reads this value as missing, so we make it NaN (XGBoost compares the values as float32)
-            is_missing = X.astype(np.float32) == np.float32(self.missing_value)
+            # the model reads this value as missing, so we make it NaN
+            if self.model_type in ("lightgbm", "gpboost"):
+                # LightGBM reads every value within its kZeroThreshold of 0 as 0
+                is_missing = np.abs(X) <= 1e-35
+            else:
+                # XGBoost compares the values as float32
+                is_missing = X.astype(np.float32) == np.float32(self.missing_value)
             if np.any(is_missing):
                 X = np.where(is_missing, np.nan, X)
         return X
