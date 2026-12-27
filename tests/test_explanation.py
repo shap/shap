@@ -157,6 +157,21 @@ def test_grouping_features_keeps_display_data_aligned_with_the_new_columns():
     assert empty.sum(axis=1, grouping={}).display_data.shape == (2, 0)
 
 
+def test_subtracting_an_explanation_from_a_number_subtracts_in_that_order():
+    """``x - exp`` computes x minus the explanation, not exp minus x."""
+    exp = shap.Explanation(
+        values=np.array([[1.0, 2.0], [3.0, 4.0]]),
+        base_values=np.array([0.5, 1.5]),
+        data=np.array([[10.0, 20.0], [30.0, 40.0]]),
+    )
+    result = 10 - exp
+    np.testing.assert_array_equal(result.values, [[9.0, 8.0], [7.0, 6.0]])
+    np.testing.assert_array_equal(result.base_values, [9.5, 8.5])
+    np.testing.assert_array_equal(result.data, [[0.0, -10.0], [-20.0, -30.0]])
+    np.testing.assert_array_equal((exp - 10).values, -result.values)
+    assert result.op_history[-1].name == "__rsub__"
+
+
 def test_populating_op_history():
     """Tests whether the Explanation.op_history attribute is populated properly after operations have been applied."""
     values = np.arange(-18, 17).reshape(7, 5)
