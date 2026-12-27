@@ -176,6 +176,24 @@ def test_slicing_by_output_name_that_some_instances_do_not_have():
         exp[0, :, "y"]
 
 
+def test_slicing_by_output_name_with_scalar_base_values_and_instance_names():
+    """A scalar base value is kept, and an instance name still selects its instance."""
+    values = np.arange(24.0).reshape(3, 4, 2)
+    exp = shap.Explanation(
+        values=values,
+        base_values=0.5,
+        feature_names=list("abcd"),
+        instance_names=["r0", "r1", "r2"],
+        output_names=np.array([["a", "b"], ["x", "y"], ["y", "x"]]),
+    )
+    sliced = exp[..., "y"]
+    np.testing.assert_array_equal(sliced.values, [values[1, :, 1], values[2, :, 0]])
+    assert sliced.base_values == 0.5
+    np.testing.assert_array_equal(exp["r2", :, "y"].values, values[2, :, 0])
+    with pytest.raises(IndexError, match="no output named 'y'"):
+        exp["r0", :, "y"]
+
+
 def test_slicing_by_output_name_with_dataframe_data_and_clustering_per_instance():
     """Data frames and clusterings with an instance axis are cut to the matching instances."""
     values = np.arange(24.0).reshape(3, 4, 2)

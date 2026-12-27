@@ -531,8 +531,9 @@ class Explanation(metaclass=MetaExplanation):
 
                         new_self = Explanation(
                             take(self.values),
-                            base_values=None
-                            if self.base_values is None
+                            # None and a scalar hold for every instance and output
+                            base_values=self.base_values
+                            if np.ndim(self.base_values) == 0
                             else np.array([self.base_values[i][j] for i, j in matches]),
                             data=take(self.data),
                             display_data=take(self.display_data),
@@ -554,7 +555,10 @@ class Explanation(metaclass=MetaExplanation):
                         consumed.append(idx)
                         if rows != list(range(len(self.values))) and item[0] is not Ellipsis:
                             # the instance index refers to the original instances, not to the matching ones
-                            selected = np.arange(len(self.values))[item[0]]
+                            selector = item[0]
+                            if isinstance(selector, str) and selector in (self.instance_names or []):
+                                selector = list(self.instance_names).index(selector)
+                            selected = np.arange(len(self.values))[selector]
                             positions: dict[int, list[int]] = {}
                             for k, row in enumerate(rows):
                                 positions.setdefault(row, []).append(k)
