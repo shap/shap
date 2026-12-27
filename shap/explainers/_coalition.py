@@ -73,11 +73,11 @@ class CoalitionExplainer(Explainer):
     _clustering: Any
     _mask_matrix: npt.NDArray[np.bool_] | None
     root: Node
-    combinations_list: list[tuple[str, tuple[Any, ...], float]]
+    combinations_list: list[tuple[Node, tuple[Any, ...], float]]
     masks: list[npt.NDArray[np.bool_]]
-    keys: list[tuple[Any, ...] | str]
-    masks_dict: dict[tuple[Any, ...] | str, npt.NDArray[np.bool_]]
-    mask_permutations: list[tuple[str, npt.NDArray[np.bool_], float]]
+    keys: list[tuple[Any, ...] | Node]
+    masks_dict: dict[tuple[Any, ...] | Node, npt.NDArray[np.bool_]]
+    mask_permutations: list[tuple[Node, npt.NDArray[np.bool_], float]]
     masks_list: list[npt.NDArray[np.bool_]]
     unique_masks_set: set[tuple[bool, ...]]
     unique_masks: list[npt.NDArray[np.bool_]]
@@ -276,6 +276,7 @@ class CoalitionExplainer(Explainer):
 
         # Step 4: Implement Owen values weighting
         for last_key in last_key_to_off_indexes:
+            feature_index = feature_name_to_index[last_key.key]
             off_indexes = last_key_to_off_indexes[last_key]
             on_indexes = last_key_to_on_indexes[last_key]
             weight_list = weights[last_key]
@@ -290,10 +291,10 @@ class CoalitionExplainer(Explainer):
                     on_result = np.asarray(on_result).reshape(-1)
                     for i in range(num_outputs):
                         marginal_contribution = ((on_result[i] - off_result[i]) * weight).item()
-                        shap_values[feature_name_to_index[last_key], i] += marginal_contribution
+                        shap_values[feature_index, i] += marginal_contribution
                 else:
                     marginal_contribution = ((on_result - off_result) * weight).item()
-                    shap_values[feature_name_to_index[last_key]] += marginal_contribution
+                    shap_values[feature_index] += marginal_contribution
 
         # Step 5: Return results
         return {
@@ -313,9 +314,11 @@ class CoalitionExplainer(Explainer):
 
 ####################### HELPER FUNCTIONS THAT PROBABLY CAN STAY####################
 class Node:
+    # Names can repeat within a tree (e.g. a "Q1" group under both "2023" and "2024"),
+    # so the helpers below identify a group by its Node and not by its key.
     key: str
     child: list[Node]
-    permutations: dict[Any, Any] | list[tuple[str, ...]]
+    permutations: dict[Any, Any] | list[tuple[Node, ...]]
     weights: list[float]
 
     def __init__(self, key: str) -> None:
@@ -325,7 +328,8 @@ class Node:
         self.weights = []
 
     def __repr__(self) -> str:
-        return f"({self.key}): {self.child} -> {self.permutations} \\ {self.weights}"
+        permutations = [tuple(sibling.key for sibling in permutation) for permutation in self.permutations]
+        return f"({self.key}): {self.child} -> {permutations} \\ {self.weights}"
 
 
 # This function is to encode the dictionary to our specific structure
@@ -374,7 +378,7 @@ def _compute_weight(total: int, selected: int) -> float:
     return 1 / (total * math.comb(total - 1, selected))
 
 
-def _all_subsets(iterable: list[str]) -> Iterable[tuple[str, ...]]:
+def _all_subsets(iterable: list[Node]) -> Iterable[tuple[Node, ...]]:
     return chain.from_iterable(combinations(iterable, n) for n in range(len(iterable) + 1))
 
 
@@ -394,27 +398,26 @@ def _generate_permutations(node: Node) -> None:
         node.permutations = []
         return
 
-    children_keys = [child.key for child in node.child]
     node.permutations = {}
 
     for i, child in enumerate(node.child):
-        excluded = children_keys[:i] + children_keys[i + 1 :]
+        excluded = node.child[:i] + node.child[i + 1 :]
         _generate_permutations(child)
 
         # Generate all unique combinations of permutations for each child
         child.permutations = list(_all_subsets(excluded))
-        # print(len(children_keys))
+        # print(len(node.child))
         # print([len(permutation) for permutation in child.permutations])
-        child.weights = [_compute_weight(len(children_keys), len(permutation)) for permutation in child.permutations]
+        child.weights = [_compute_weight(len(node.child), len(permutation)) for permutation in child.permutations]
         # print(child.weights)
 
 
 ##########################################################
 
 
-def _create_masks(node: Node, columns: Any) -> tuple[list[npt.NDArray[np.bool_]], list[tuple[Any, ...] | str]]:
+def _create_masks(node: Node, columns: Any) -> tuple[list[npt.NDArray[np.bool_]], list[tuple[Any, ...] | Node]]:
     masks = [np.zeros(len(columns), dtype=bool)]
-    keys: list[tuple[Any, ...] | str] = [()]
+    keys: list[tuple[Any, ...] | Node] = [()]
 
     if not node.child:
         if hasattr(columns, "isin"):
@@ -422,7 +425,7 @@ def _create_masks(node: Node, columns: Any) -> tuple[list[npt.NDArray[np.bool_]]
         else:
             mask = np.array([col == node.key for col in columns])
         masks.append(mask)
-        keys.append(node.key)
+        keys.append(node)
     else:
         if hasattr(columns, "isin"):
             current_node_mask = columns.isin(_get_all_leaf_values(node))
@@ -430,7 +433,7 @@ def _create_masks(node: Node, columns: Any) -> tuple[list[npt.NDArray[np.bool_]]
             leaf_values = _get_all_leaf_values(node)
             current_node_mask = np.array([col in leaf_values for col in columns])
         masks.append(current_node_mask)
-        keys.append(node.key)
+        keys.append(node)
 
         for subset in node.child:
             child_masks, child_keys = _create_masks(subset, columns)
@@ -440,14 +443,14 @@ def _create_masks(node: Node, columns: Any) -> tuple[list[npt.NDArray[np.bool_]]
     return masks, keys
 
 
-def _generate_paths_and_combinations(node: Node) -> list[tuple[str, tuple[Any, ...], float]]:
-    paths: list[list[tuple[str, dict[Any, Any] | list[tuple[str, ...]], list[float]]]] = []
+def _generate_paths_and_combinations(node: Node) -> list[tuple[Node, tuple[Any, ...], float]]:
+    paths: list[list[tuple[Node, dict[Any, Any] | list[tuple[Node, ...]], list[float]]]] = []
 
     def dfs(
         current_node: Node,
-        current_path: list[tuple[str, dict[Any, Any] | list[tuple[str, ...]], list[float]]],
+        current_path: list[tuple[Node, dict[Any, Any] | list[tuple[Node, ...]], list[float]]],
     ) -> None:
-        current_path.append((current_node.key, current_node.permutations, current_node.weights))
+        current_path.append((current_node, current_node.permutations, current_node.weights))
 
         if not current_node.child:  # Leaf node
             paths.append(current_path[:])  # Make a copy of current_path
@@ -459,7 +462,7 @@ def _generate_paths_and_combinations(node: Node) -> list[tuple[str, tuple[Any, .
 
     dfs(node, [])
 
-    combinations_list: list[tuple[str, tuple[Any, ...], float]] = []
+    combinations_list: list[tuple[Node, tuple[Any, ...], float]] = []
 
     for path in paths:
         filtered_path = [(key, perms, weight) for key, perms, weight in path if perms]
@@ -479,10 +482,10 @@ def _generate_paths_and_combinations(node: Node) -> list[tuple[str, tuple[Any, .
 
 
 def _create_combined_masks(
-    combinations: list[tuple[str, tuple[Any, ...], float]],
-    masks_dict: dict[tuple[Any, ...] | str, npt.NDArray[np.bool_]],
-) -> list[tuple[str, npt.NDArray[np.bool_], float]]:
-    combined_masks: list[tuple[str, npt.NDArray[np.bool_], float]] = []
+    combinations: list[tuple[Node, tuple[Any, ...], float]],
+    masks_dict: dict[tuple[Any, ...] | Node, npt.NDArray[np.bool_]],
+) -> list[tuple[Node, npt.NDArray[np.bool_], float]]:
+    combined_masks: list[tuple[Node, npt.NDArray[np.bool_], float]] = []
     for last_key, combination, weights in combinations:
         masks: list[npt.NDArray[np.bool_]] = []
         for keys in combination:
@@ -510,13 +513,13 @@ def _create_combined_masks(
 
 
 def _map_combinations_to_unique_masks(
-    combined_masks: list[tuple[str, npt.NDArray[np.bool_], float]],
+    combined_masks: list[tuple[Node, npt.NDArray[np.bool_], float]],
     unique_masks: list[npt.NDArray[np.bool_]],
-) -> tuple[dict[str, list[int]], dict[str, list[int]], dict[str, list[float]]]:
+) -> tuple[dict[Node, list[int]], dict[Node, list[int]], dict[Node, list[float]]]:
     unique_mask_index_map = {tuple(mask): idx for idx, mask in enumerate(unique_masks)}
-    last_key_to_off_indexes: dict[str, list[int]] = {}
-    last_key_to_on_indexes: dict[str, list[int]] = {}
-    weights: dict[str, list[float]] = {}
+    last_key_to_off_indexes: dict[Node, list[int]] = {}
+    last_key_to_on_indexes: dict[Node, list[int]] = {}
+    weights: dict[Node, list[float]] = {}
 
     for i, (last_key, combined_mask, weight) in enumerate(combined_masks):
         mask_tuple = tuple(combined_mask)

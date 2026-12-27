@@ -2,6 +2,7 @@
 
 import numpy as np
 import pandas as pd
+import pytest
 from conftest import compare_numpy_outputs_against_baseline
 
 import shap
@@ -87,3 +88,35 @@ def test_tabular_coalition_partition_match():
 
     assert np.allclose(binary_values.values, binary_winter_values.values)  # type: ignore[union-attr]
     return binary_values
+
+
+@pytest.mark.parametrize(
+    "tree, unique_names_tree",
+    [
+        pytest.param(
+            {"2023": {"Q1": ["a"], "Q2": ["b"]}, "2024": {"Q1": ["c"], "Q2": ["d"]}},
+            {"2023": {"2023Q1": ["a"], "2023Q2": ["b"]}, "2024": {"2024Q1": ["c"], "2024Q2": ["d"]}},
+            id="same subgroup names in two groups",
+        ),
+        pytest.param(
+            {"a": ["a", "b"], "c": ["c", "d"]},
+            {"group1": ["a", "b"], "group2": ["c", "d"]},
+            id="group named like a feature",
+        ),
+    ],
+)
+def test_coalition_group_names_do_not_change_values(tree, unique_names_tree):
+    """Group names are only labels, so repeating one must not change the SHAP values."""
+
+    def model(x):
+        x = np.asarray(x)
+        return x[:, 0] * x[:, 1] + 2 * x[:, 2] + x[:, 3] * x[:, 0] + x[:, 1] * x[:, 2] * x[:, 3]
+
+    X = pd.DataFrame(np.random.default_rng(0).normal(size=(50, 4)), columns=["a", "b", "c", "d"])
+    masker = shap.maskers.Partition(X)
+
+    explanation = shap.CoalitionExplainer(model, masker, partition_tree=tree)(X[:5])
+    expected = shap.CoalitionExplainer(model, masker, partition_tree=unique_names_tree)(X[:5])
+
+    np.testing.assert_allclose(explanation.values, expected.values)
+    np.testing.assert_allclose(explanation.values.sum(1) + explanation.base_values, model(X[:5]))
