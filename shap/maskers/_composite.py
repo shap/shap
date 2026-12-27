@@ -53,10 +53,10 @@ class Composite(Masker):
                 shape = masker.shape(*args[pos : pos + self.arg_counts[i]])
             else:
                 shape = masker.shape
-            if rows is None:
+            if rows is None or (rows == 1 and shape[0] is not None):
                 rows = shape[0]
             else:
-                assert shape[1] == 0 or rows == shape[0], (
+                assert shape[1] == 0 or shape[0] in (None, 1, rows), (
                     "All submaskers of a Composite masker must return the same number of rows!"
                 )
             cols += shape[1]
