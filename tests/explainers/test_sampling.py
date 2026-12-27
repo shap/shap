@@ -52,3 +52,33 @@ def test_front_page_model_agnostic():
     # use Kernel SHAP to explain test set predictions
     explainer = shap.SamplingExplainer(svm.predict_proba, X_train, nsamples=100)
     explainer.shap_values(X_test)
+
+
+@pytest.mark.parametrize("nsamples", [100, 2000])
+def test_output_without_variability(nsamples):
+    """One output whose effects never vary must not turn the values of every output into NaN."""
+    rs = np.random.RandomState(0)
+    background = rs.normal(size=(20, 3))
+    x = rs.normal(size=(2, 3))
+
+    def model(X):
+        return np.column_stack([X[:, 0] * X[:, 1] + X[:, 2], np.full(len(X), 0.5)])
+
+    explainer = shap.SamplingExplainer(model, background)
+    shap_values = explainer.shap_values(x, nsamples=nsamples)
+
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model(x), atol=1e-6)
+    np.testing.assert_allclose(shap_values[:, :, 1], 0, atol=1e-10)
+
+
+def test_unchanged_feature_without_variability():
+    """A feature that equals the background gets no credit, even if sampling found no variability."""
+    background = np.ones((300, 3))
+    background[:, :2] = np.random.RandomState(0).normal(size=(300, 2))
+    background[0, 0] = 9  # the only row that changes the model output
+
+    np.random.seed(0)
+    explainer = shap.SamplingExplainer(lambda X: (X[:, 0] > 5) * 1.0, background)
+    shap_values = explainer.shap_values(np.array([[0.3, 0.7, 1.0]]), nsamples=60)
+
+    assert shap_values[0, 2] == 0
