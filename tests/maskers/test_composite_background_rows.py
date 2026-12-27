@@ -39,6 +39,7 @@ def test_composite_broadcast_rows_in_permutation_explainer(background_rows):
         masker,
         algorithm="permutation",
         feature_names=[["a", "b"], ["c", "d"]],
+        seed=0,
     )
     results = explainer(x, y, max_evals=9)
     assert masker.shape(x[0], y[0]) == (rows, 4)
