@@ -279,10 +279,12 @@ def safe_isinstance(obj: Any, class_path_str: str | list[str]) -> bool:
 
 
 def format_value(s: Any, format_str: str) -> str:
-    """Strips trailing zeros and uses a unicode minus sign."""
+    """Strips the trailing zeros of a decimal fraction and uses a unicode minus sign."""
     if not issubclass(type(s), str):
         s = format_str % s
-    s = re.sub(r"\.?0+$", "", s)
+    # only a decimal fraction has zeros to strip: "100" or "Grade 10" must stay as they are
+    if re.fullmatch(r"\s*[+-]?\d*\.\d+", s):
+        s = s.rstrip("0").rstrip(".")
     if len(s) > 0 and s[0] == "-":
         s = "\u2212" + s[1:]
     return s
