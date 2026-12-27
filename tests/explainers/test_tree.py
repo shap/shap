@@ -3095,6 +3095,23 @@ def test_quadrature_legacy_pickle_defaults_to_original(interactions):
     np.testing.assert_array_equal(actual.base_values, expected.base_values)
 
 
+@pytest.mark.parametrize("interactions", [False, True])
+def test_explainer_saved_before_full_tree_expected_value(interactions):
+    """Explainers pickled before full_tree_expected_value existed must still work (GH #5452)."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(100, 3))
+    model = GradientBoostingRegressor(n_estimators=10, max_depth=2, random_state=0).fit(X, X[:, 0] + X[:, 1] ** 2)
+    explainer = shap.TreeExplainer(model)
+    expected = explainer(X[:10], interactions=interactions)
+
+    # restoring skips __init__, so the attribute is missing in older pickles
+    del explainer.full_tree_expected_value
+    restored = pickle.loads(pickle.dumps(explainer))
+    actual = restored(X[:10], interactions=interactions)
+    np.testing.assert_allclose(actual.values, expected.values)
+    np.testing.assert_allclose(actual.base_values, expected.base_values)
+
+
 @pytest.mark.parametrize("depth", [50, 80])
 @pytest.mark.parametrize("interactions", [False, True])
 def test_quadrature_deep_tree_stability(depth, interactions):

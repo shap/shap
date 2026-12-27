@@ -411,6 +411,9 @@ class TreeExplainer(Explainer):
         if self.model.model_output == "log_loss":
             return
         if tree_limit == self._number_of_trees(None):
+            if not hasattr(self, "full_tree_expected_value"):
+                # explainers saved before this attribute existed skip __init__ when they are loaded
+                self.full_tree_expected_value = self._expected_value_of_trees(None)
             self.expected_value = self.full_tree_expected_value
         else:
             self.expected_value = self._expected_value_of_trees(tree_limit)
