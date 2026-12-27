@@ -90,6 +90,8 @@ def test_tabular_coalition_partition_match():
     return binary_values
 
 
+@pytest.mark.parametrize("multi_output", [False, True], ids=["single output", "multi output"])
+@pytest.mark.parametrize("as_numpy", [False, True], ids=["pandas", "numpy"])
 @pytest.mark.parametrize(
     "tree, unique_names_tree",
     [
@@ -105,15 +107,19 @@ def test_tabular_coalition_partition_match():
         ),
     ],
 )
-def test_coalition_group_names_do_not_change_values(tree, unique_names_tree):
+def test_coalition_group_names_do_not_change_values(tree, unique_names_tree, as_numpy, multi_output):
     """Group names are only labels, so repeating one must not change the SHAP values."""
 
     def model(x):
         x = np.asarray(x)
-        return x[:, 0] * x[:, 1] + 2 * x[:, 2] + x[:, 3] * x[:, 0] + x[:, 1] * x[:, 2] * x[:, 3]
+        y = x[:, 0] * x[:, 1] + 2 * x[:, 2] + x[:, 3] * x[:, 0] + x[:, 1] * x[:, 2] * x[:, 3]
+        return np.stack([y, y**2], axis=1) if multi_output else y
 
-    X = pd.DataFrame(np.random.default_rng(0).normal(size=(50, 4)), columns=["a", "b", "c", "d"])
+    df = pd.DataFrame(np.random.default_rng(0).normal(size=(50, 4)), columns=["a", "b", "c", "d"])
+    X = df.to_numpy() if as_numpy else df
     masker = shap.maskers.Partition(X)
+    if as_numpy:
+        masker.feature_names = list(df.columns)
 
     explanation = shap.CoalitionExplainer(model, masker, partition_tree=tree)(X[:5])
     expected = shap.CoalitionExplainer(model, masker, partition_tree=unique_names_tree)(X[:5])
