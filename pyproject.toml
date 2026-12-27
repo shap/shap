@@ -262,6 +262,7 @@ mpl-default-style = "default"
 testpaths = ["tests"]
 filterwarnings = [
   # Ignore warnings that are entirely from 3rd party libs outside our control
+  'ignore:^hf_xet\.download_files\(\) is deprecated\.:DeprecationWarning:^huggingface_hub\.file_download$',
   "ignore:.*distutils Version classes are deprecated.*:DeprecationWarning:.*pandas.*",
   "ignore:.*typing.io is deprecated.*:DeprecationWarning:.*pyspark.*",
   "ignore:.*is_datetime64tz_dtype is deprecated.*:DeprecationWarning:.*pyspark.*",
