@@ -12,7 +12,12 @@ import pytest
 import scipy.sparse
 import sklearn
 import sklearn.pipeline
-from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor, RandomForestClassifier
+from sklearn.ensemble import (
+    GradientBoostingClassifier,
+    GradientBoostingRegressor,
+    RandomForestClassifier,
+    RandomForestRegressor,
+)
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.utils import check_array
 
@@ -3100,6 +3105,23 @@ def test_quadrature_legacy_pickle_defaults_to_original(interactions):
     np.testing.assert_array_equal(actual.base_values, expected.base_values)
 
 
+@pytest.mark.parametrize("interactions", [False, True])
+def test_explainer_saved_before_full_tree_expected_value(interactions):
+    """Explainers pickled before full_tree_expected_value existed must still work (GH #5452)."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(100, 3))
+    model = GradientBoostingRegressor(n_estimators=10, max_depth=2, random_state=0).fit(X, X[:, 0] + X[:, 1] ** 2)
+    explainer = shap.TreeExplainer(model)
+    expected = explainer(X[:10], interactions=interactions)
+
+    # restoring skips __init__, so the attribute is missing in older pickles
+    del explainer.full_tree_expected_value
+    restored = pickle.loads(pickle.dumps(explainer))
+    actual = restored(X[:10], interactions=interactions)
+    np.testing.assert_allclose(actual.values, expected.values)
+    np.testing.assert_allclose(actual.base_values, expected.base_values)
+
+
 @pytest.mark.parametrize("depth", [50, 80])
 @pytest.mark.parametrize("interactions", [False, True])
 def test_quadrature_deep_tree_stability(depth, interactions):
@@ -3653,6 +3675,36 @@ def test_xgboost_custom_missing_value_raises():
 
     with pytest.raises(NotImplementedError, match="built with missing=0.0"):
         shap.TreeExplainer(model, X)
+
+
+@pytest.mark.parametrize("model_class", [GradientBoostingRegressor, RandomForestRegressor])
+@pytest.mark.parametrize(
+    "feature_perturbation, use_background, approximate",
+    [
+        ("interventional", True, False),
+        ("tree_path_dependent", True, False),
+        ("tree_path_dependent", False, False),
+        ("tree_path_dependent", False, True),
+    ],
+)
+def test_tree_limit_sets_expected_value_and_additivity(model_class, feature_perturbation, use_background, approximate):
+    """The base value and the additivity check must use the same trees as the SHAP values (GH #5452)."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    y = X[:, 0] + X[:, 1] ** 2
+    model = model_class(n_estimators=20, max_depth=3, random_state=0).fit(X, y)
+    background = X[:50] if use_background else None
+    explainer = shap.TreeExplainer(model, background, feature_perturbation=feature_perturbation)
+    default_expected_value = explainer.expected_value
+
+    shap_values = explainer.shap_values(X[:10], tree_limit=5, approximate=approximate)
+    np.testing.assert_allclose(
+        shap_values.sum(1) + explainer.expected_value, explainer.model.predict(X[:10], tree_limit=5), atol=1e-6
+    )
+
+    shap_values = explainer.shap_values(X[:10], approximate=approximate)
+    assert explainer.expected_value == pytest.approx(default_expected_value)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X[:10]), atol=1e-6)
 
 
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
