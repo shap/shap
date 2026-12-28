@@ -137,3 +137,20 @@ def test_format_value_string_input():
     # Test with string that starts with minus
     result = shap.utils._general.format_value("-123", "%0.03f")
     assert result == "\u2212" + "123"
+
+
+def test_potential_interactions_dataframe():
+    """Rank by row position even when the frame uses non-default labels."""
+    rng = np.random.default_rng(42)
+    data = rng.normal(size=(100, 3))
+    values = rng.normal(size=data.shape)
+    values[:, 0] = data[:, 2]
+    frame = pd.DataFrame(data, columns=["a", "b", "c"], index=np.arange(100, 200))
+    explanation = shap.Explanation(values, data=frame, feature_names=list(frame.columns))
+    reference = shap.Explanation(values, data=data)
+
+    expected = shap.utils.potential_interactions(reference[:, 0], reference)
+    actual = shap.utils.potential_interactions(explanation[:, 0], explanation)
+
+    assert actual[0] == 2
+    np.testing.assert_array_equal(actual, expected)
