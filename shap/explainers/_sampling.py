@@ -160,7 +160,7 @@ class SamplingExplainer(KernelExplainer):
                     nsamples_each2[i] += 1
             for i in range(len(nsamples_each2)):
                 if nsamples_each2.sum() > round2_samples:
-                    nsamples_each2[i] -= 2
+                    nsamples_each2[i] = max(nsamples_each2[i] - 2, 0)
                 elif nsamples_each2.sum() < round2_samples:
                     nsamples_each2[i] += 2
                 else:

@@ -82,3 +82,19 @@ def test_unchanged_feature_without_variability():
     shap_values = explainer.shap_values(np.array([[0.3, 0.7, 1.0]]), nsamples=60)
 
     assert shap_values[0, 2] == 0
+
+
+def test_small_sample_budget_with_unused_feature():
+    """Balancing the second round must not take samples away from a feature that has none."""
+    rs = np.random.RandomState(0)
+    background = rs.normal(size=(20, 2))
+    x = rs.normal(size=(1, 2))
+
+    def model(X):
+        return X[:, 1] ** 2
+
+    np.random.seed(0)
+    explainer = shap.SamplingExplainer(model, background)
+    shap_values = explainer.shap_values(x, nsamples=5, min_samples_per_feature=2)
+
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model(x), atol=1e-6)
