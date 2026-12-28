@@ -12,7 +12,12 @@ import pytest
 import scipy.sparse
 import sklearn
 import sklearn.pipeline
-from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor, RandomForestClassifier
+from sklearn.ensemble import (
+    GradientBoostingClassifier,
+    GradientBoostingRegressor,
+    RandomForestClassifier,
+    RandomForestRegressor,
+)
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.utils import check_array
 
@@ -709,6 +714,11 @@ def test_provided_background_tree_path_dependent():
     assert np.max(np.abs(diffs)) < 1e-4, "SHAP values don't sum to model output!"
     assert np.abs(explainer.expected_value - pred_scores.mean()) < 1e-6, "Bad expected_value!"
 
+    # the interaction values also use the background data, and keep its expected_value
+    interaction_values = explainer.shap_interaction_values(X)
+    np.testing.assert_allclose(interaction_values.sum(axis=2), shap_values, atol=1e-5)
+    assert np.abs(explainer.expected_value - pred_scores.mean()) < 1e-6, "Bad expected_value!"
+
 
 def test_provided_background_independent():
     xgboost = pytest.importorskip("xgboost")
@@ -1324,15 +1334,30 @@ class TestExplainerXGBoost:
     Included models:
         * XGBRegressor
         * XGBClassifier
-        * XGBRFRegressor
-        * XGBRFClassifier
+        * XGBRegressor / XGBClassifier configured as a random forest
         * XGBRanker
     """
 
     xgboost = pytest.importorskip("xgboost")
 
-    regressors = [xgboost.XGBRegressor, xgboost.XGBRFRegressor]
-    classifiers = [xgboost.XGBClassifier, xgboost.XGBRFClassifier]
+    # XGBRFRegressor and XGBRFClassifier are deprecated in XGBoost. These are the
+    # parameters they set, applied to the boosting estimators as XGBoost recommends.
+    rf_params = {
+        "n_estimators": 1,
+        "num_parallel_tree": 100,
+        "learning_rate": 1.0,
+        "subsample": 0.8,
+        "colsample_bynode": 0.8,
+        "reg_lambda": 1e-5,
+    }
+    regressors = [
+        pytest.param(xgboost.XGBRegressor, id="XGBRegressor"),
+        pytest.param(functools.partial(xgboost.XGBRegressor, **rf_params), id="XGBRegressor-rf"),
+    ]
+    classifiers = [
+        pytest.param(xgboost.XGBClassifier, id="XGBClassifier"),
+        pytest.param(functools.partial(xgboost.XGBClassifier, **rf_params), id="XGBClassifier-rf"),
+    ]
 
     @pytest.mark.parametrize("Reg", regressors)
     def test_xgboost_regression(self, Reg):
@@ -1392,7 +1417,7 @@ class TestExplainerXGBoost:
 
         assert np.allclose(shap_values[0, :], _brute_force_tree_shap(explainer.model, X[0, :]))
 
-    # TODO: test against multiclass XGBRFClassifier
+    # TODO: test against a multiclass random forest (num_parallel_tree > 1)
     def test_xgboost_multiclass(self):
         # train XGBoost model
         X, y = shap.datasets.iris()
@@ -1419,11 +1444,6 @@ class TestExplainerXGBoost:
 
         # ensure plot works for first class
         shap.dependence_plot(0, explanation[..., 0].values, X, show=False)
-
-        with pytest.raises(NotImplementedError, match="random forest"):
-            clf = self.xgboost.XGBRFClassifier(n_estimators=2)
-            clf.fit(X, y)
-            shap.TreeExplainer(clf).model.predict(X)
 
         with pytest.raises(NotImplementedError, match="random forest"):
             clf = self.xgboost.XGBClassifier(n_estimators=2, num_parallel_tree=3)
@@ -3025,6 +3045,16 @@ def test_nullable_pandas_dtype():
     assert not np.any(np.isnan(sv[~np.isnan(X_test.to_numpy(dtype=float, na_value=np.nan)).any(axis=1)]))
 
 
+@pytest.mark.parametrize("feature_perturbation", ["interventional", "tree_path_dependent"])
+def test_tree_explainer_with_sparse_background(feature_perturbation):
+    """A sparse background gives the same SHAP values as the same background in a dense array."""
+    X, y = sklearn.datasets.make_regression(n_samples=100, n_features=3, random_state=0)
+    model = DecisionTreeRegressor(max_depth=3, random_state=0).fit(X, y)
+    dense = shap.TreeExplainer(model, X[:20], feature_perturbation=feature_perturbation)
+    sparse = shap.TreeExplainer(model, scipy.sparse.csr_matrix(X[:20]), feature_perturbation=feature_perturbation)
+    np.testing.assert_allclose(sparse.shap_values(X[20:]), dense.shap_values(X[20:]))
+
+
 @pytest.mark.parametrize("n_outputs", [1, 3])
 @pytest.mark.parametrize("interactions", [False, True])
 def test_quadrature_matches_original(n_outputs, interactions):
@@ -3073,6 +3103,23 @@ def test_quadrature_legacy_pickle_defaults_to_original(interactions):
     actual = restored(X, interactions=interactions)
     np.testing.assert_array_equal(actual.values, expected.values)
     np.testing.assert_array_equal(actual.base_values, expected.base_values)
+
+
+@pytest.mark.parametrize("interactions", [False, True])
+def test_explainer_saved_before_full_tree_expected_value(interactions):
+    """Explainers pickled before full_tree_expected_value existed must still work (GH #5452)."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(100, 3))
+    model = GradientBoostingRegressor(n_estimators=10, max_depth=2, random_state=0).fit(X, X[:, 0] + X[:, 1] ** 2)
+    explainer = shap.TreeExplainer(model)
+    expected = explainer(X[:10], interactions=interactions)
+
+    # restoring skips __init__, so the attribute is missing in older pickles
+    del explainer.full_tree_expected_value
+    restored = pickle.loads(pickle.dumps(explainer))
+    actual = restored(X[:10], interactions=interactions)
+    np.testing.assert_allclose(actual.values, expected.values)
+    np.testing.assert_allclose(actual.base_values, expected.base_values)
 
 
 @pytest.mark.parametrize("depth", [50, 80])
@@ -3173,8 +3220,12 @@ def test_quadrature_preserves_approximate(with_background):
     X = rng.normal(size=(50, 3))
     model = DecisionTreeRegressor(max_depth=4, random_state=0).fit(X, X[:, 0] * X[:, 1])
     background = X if with_background else None
-    expected = shap.TreeExplainer(model, background).shap_values(X[:5], approximate=True)
-    actual = shap.TreeExplainer(model, background, enable_experimental=True).shap_values(X[:5], approximate=True)
+    expected = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent").shap_values(
+        X[:5], approximate=True
+    )
+    actual = shap.TreeExplainer(
+        model, background, feature_perturbation="tree_path_dependent", enable_experimental=True
+    ).shap_values(X[:5], approximate=True)
     np.testing.assert_array_equal(actual, expected)
 
 
@@ -3294,6 +3345,41 @@ def test_tree_explainer_with_sparse_input():
 
         actual_output = raw_predictions[:, class_idx]
         np.testing.assert_allclose(reconstructed_output, actual_output, atol=1e-5)
+
+
+def test_tree_explainer_with_sparse_input_xgboost():
+    """XGBoost reads an entry that a sparse matrix does not store as missing, and a stored 0 as 0."""
+    xgboost = pytest.importorskip("xgboost")
+    treelite = pytest.importorskip("treelite")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 4)).round(1)
+    X[rng.random(X.shape) < 0.4] = 0.0
+    y = X[:, 0] + np.where(X[:, 1] == 0, 3.0, -1.0)
+    x_sparse = scipy.sparse.csr_matrix(X)
+    model = xgboost.XGBRegressor(n_estimators=10, max_depth=3).fit(x_sparse, y)
+
+    # The same matrix, except that the first 100 rows also store their zeros
+    x_stored_zeros = x_sparse.copy()
+    x_stored_zeros[:100] = X[:100]
+    assert not np.allclose(model.predict(x_stored_zeros), model.predict(x_sparse))
+
+    # A COO matrix that stores every entry twice, as two halves. XGBoost sums them.
+    coo = x_sparse.tocoo()
+    x_duplicates = scipy.sparse.coo_matrix(
+        (coo.data.repeat(2) / 2, (coo.row.repeat(2), coo.col.repeat(2))), shape=X.shape
+    )
+
+    # With background data, dense or sparse, shap runs its own algorithm on the sparse input.
+    # Treelite reads the sparse input as XGBoost does, so the converted model must give the same results.
+    for explained_model in [model, treelite.frontend.from_xgboost(model.get_booster())]:
+        for background in [X[:50], x_sparse[:50]]:
+            explainer = shap.TreeExplainer(explained_model, background)
+            np.testing.assert_allclose(explainer.expected_value, model.predict(background).mean(), atol=1e-4)
+            for x in [x_sparse, x_stored_zeros, x_duplicates]:
+                explanation = explainer(x)
+                np.testing.assert_allclose(
+                    explanation.values.sum(axis=1) + explanation.base_values, model.predict(x), atol=1e-4
+                )
 
 
 def test_treelite_regressor():
@@ -3589,6 +3675,36 @@ def test_xgboost_custom_missing_value_raises():
 
     with pytest.raises(NotImplementedError, match="built with missing=0.0"):
         shap.TreeExplainer(model, X)
+
+
+@pytest.mark.parametrize("model_class", [GradientBoostingRegressor, RandomForestRegressor])
+@pytest.mark.parametrize(
+    "feature_perturbation, use_background, approximate",
+    [
+        ("interventional", True, False),
+        ("tree_path_dependent", True, False),
+        ("tree_path_dependent", False, False),
+        ("tree_path_dependent", False, True),
+    ],
+)
+def test_tree_limit_sets_expected_value_and_additivity(model_class, feature_perturbation, use_background, approximate):
+    """The base value and the additivity check must use the same trees as the SHAP values (GH #5452)."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    y = X[:, 0] + X[:, 1] ** 2
+    model = model_class(n_estimators=20, max_depth=3, random_state=0).fit(X, y)
+    background = X[:50] if use_background else None
+    explainer = shap.TreeExplainer(model, background, feature_perturbation=feature_perturbation)
+    default_expected_value = explainer.expected_value
+
+    shap_values = explainer.shap_values(X[:10], tree_limit=5, approximate=approximate)
+    np.testing.assert_allclose(
+        shap_values.sum(1) + explainer.expected_value, explainer.model.predict(X[:10], tree_limit=5), atol=1e-6
+    )
+
+    shap_values = explainer.shap_values(X[:10], approximate=approximate)
+    assert explainer.expected_value == pytest.approx(default_expected_value)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X[:10]), atol=1e-6)
 
 
 def test_many_categories_are_supported_via_lightgbm_native_implementation():

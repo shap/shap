@@ -96,7 +96,7 @@ def test_sklearn_linear_new():
     # explain the model's predictions using SHAP values
     explainer = shap.explainers.LinearExplainer(model, X)
     shap_values = explainer(X)
-    assert np.abs(shap_values.values.sum(1) + shap_values.base_values - model.predict(X)).max() < 1e-6  # type: ignore[union-attr, union-attr]
+    assert np.abs(shap_values.values.sum(1) + shap_values.base_values - model.predict(X)).max() < 1e-6  # type: ignore[union-attr]
     assert np.abs(shap_values.base_values[0] - model.predict(X).mean()) < 1e-6  # type: ignore[union-attr]
 
 
