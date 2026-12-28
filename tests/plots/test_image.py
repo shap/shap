@@ -52,7 +52,9 @@ def test_image_overlay_pixel_alignment(origin):
         shap.plots.image(pixels - pixels.mean(), pixels, show=False)
 
     background, attribution = plt.gcf().axes[1].get_images()
-    assert background.get_extent() == attribution.get_extent()
+    expected = (-0.5, 4.5, 2.5, -0.5) if origin == "upper" else (-0.5, 4.5, -0.5, 2.5)
+    np.testing.assert_array_equal(background.get_extent(), expected)
+    np.testing.assert_array_equal(attribution.get_extent(), expected)
 
 
 @pytest.mark.mpl_image_compare
