@@ -138,7 +138,7 @@ def _conditional_expectation(tree, S, x):
         rc = tree.children_right[tree_ind, node_ind]
         if lc < 0:
             result = tree.values[tree_ind, node_ind]
-            # Previously the result was an array of one element, which was then implicity converted to a float
+            # Previously the result was an array of one element, which was then implicitly converted to a float
             # Make this conversion explicit:
             assert len(result) == 1
             return result[0]
