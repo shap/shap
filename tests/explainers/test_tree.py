@@ -3762,6 +3762,24 @@ def test_tree_limit_sets_expected_value_and_additivity(model_class, feature_pert
     np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X[:10]), atol=1e-6)
 
 
+def test_lightgbm_zero_as_missing_keeps_category_zero_and_the_float32_threshold():
+    """With zero_as_missing=True, category 0 stays a category, and LightGBM's zero threshold is 1e-35f."""
+    lightgbm = pytest.importorskip("lightgbm")
+    X = np.array(list(itertools.product(range(5), range(3))), dtype=float)
+    y = ((X[:, 0] == 0) | (X[:, 0] > 2)) & (X[:, 1] == 0)
+    model = lightgbm.LGBMClassifier(n_estimators=1, num_leaves=3, zero_as_missing=True, n_jobs=1, verbosity=-1)
+    model.fit(X.repeat(30, axis=0), y.repeat(30), categorical_feature=[1])
+
+    threshold = float(np.float32(1e-35))
+    X_explain = np.vstack([X, [[threshold, 0.0], [np.nextafter(threshold, np.inf), 0.0]]])
+    explanation = shap.TreeExplainer(model, X)(X_explain)
+    np.testing.assert_allclose(
+        explanation.values.sum(1) + explanation.base_values,
+        model.booster_.predict(X_explain, raw_score=True),
+        atol=1e-6,
+    )
+
+
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
     lightgbm = pytest.importorskip("lightgbm")
     X = np.repeat(np.arange(57.0), 10)[:, None]
