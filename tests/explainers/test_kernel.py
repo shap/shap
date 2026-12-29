@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 import scipy.sparse
 import sklearn
+import sklearn.calibration
 from conftest import compare_numpy_outputs_against_baseline
 
 import shap
