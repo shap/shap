@@ -218,7 +218,7 @@ ignore_missing_imports = true
 
 [tool.setuptools_scm]
 version_file = "shap/_version.py"
-# Use "no-local-version" so dev releases are compatibile with PyPI
+# Use "no-local-version" so dev releases are compatible with PyPI
 local_scheme = "no-local-version"
 
 [tool.scikit-build]
