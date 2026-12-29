@@ -99,16 +99,20 @@ def test_fixed_composite_repeats_original_rows(background_rows):
 
 
 @pytest.mark.parametrize("batch_size", [1, 10])
-def test_output_composite_preserves_singleton_outputs(batch_size):
+@pytest.mark.parametrize("output_width", [1, 3])
+def test_output_composite_preserves_per_mask_outputs(batch_size, output_width):
     """Invariant-row filtering preserves auxiliary outputs that are not background-row aligned."""
     background = np.array([[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])
     inputs = np.array([[0.0, 1.0]])
     weights = np.array([2.0, -3.0])
-    masker = shap.maskers.OutputComposite(shap.maskers.Independent(background), lambda x: np.array([x.sum()]))
+    masker = shap.maskers.OutputComposite(
+        shap.maskers.Independent(background), lambda x: x.sum() + np.arange(output_width)
+    )
 
     def model(masked, generated):
         assert generated.ndim == 1
-        np.testing.assert_array_equal(generated, np.ones(len(generated)))
+        vectors = generated.reshape(-1, output_width)
+        np.testing.assert_array_equal(vectors, np.tile(np.arange(1, output_width + 1), (len(vectors), 1)))
         return masked @ weights
 
     explanation = shap.Explainer(model, masker, algorithm="permutation", seed=0)(
