@@ -236,13 +236,14 @@ class LinearExplainer(Explainer):
             self.valid_inds = np.where(np.diag(self.cov) > 1e-8)[0]
             self.mean = self.mean[self.valid_inds]
             self.cov = self.cov[:, self.valid_inds][self.valid_inds, :]
-            self.coef = self.coef[self.valid_inds]
+            # features are the last axis of coef, models with several outputs have one row per output
+            self.coef = np.asarray(self.coef)[..., self.valid_inds]
 
             # group perfectly redundant variables together
             self.avg_proj, sum_proj = duplicate_components(self.cov)
             self.cov = np.matmul(np.matmul(self.avg_proj, self.cov), self.avg_proj.T)
             self.mean = np.matmul(self.avg_proj, self.mean)
-            self.coef = np.matmul(sum_proj, self.coef)
+            self.coef = np.matmul(self.coef, sum_proj.T)
 
             # if we still have some multi-collinearity present then we just add regularization...
             e, _ = np.linalg.eig(self.cov)
@@ -272,10 +273,11 @@ class LinearExplainer(Explainer):
         TODO: Do a brute force enumeration when # feature subsets is less than nsamples. This could
               happen through a recursive method that uses the same block matrix inversion as below.
         """
-        M = len(self.coef)
+        M = self.coef.shape[-1]
 
-        mean_transform = np.zeros((M, M))
-        x_transform = np.zeros((M, M))
+        # one transform per model output
+        mean_transform = np.zeros((*self.coef.shape[:-1], M, M))
+        x_transform = np.zeros((*self.coef.shape[:-1], M, M))
         inds = np.arange(M, dtype=int)
         for _ in tqdm(range(nsamples), "Estimating transforms"):
             np.random.shuffle(inds)
@@ -303,28 +305,38 @@ class LinearExplainer(Explainer):
                 cov_inv_SiSi[-1, -1] = 1 / u
 
                 # + coef @ (Q(bar(Sui)) - Q(bar(S)))
-                mean_transform[i, i] += self.coef[i]
+                mean_transform[..., i, i] += self.coef[..., i]
 
                 # + coef @ R(Sui)
-                coef_R_Si = np.matmul(self.coef[inds[j + 1 :]], np.matmul(cov_Si, cov_inv_SiSi)[inds[j + 1 :]])
-                mean_transform[i, inds[: j + 1]] += coef_R_Si
+                coef_R_Si = np.matmul(self.coef[..., inds[j + 1 :]], np.matmul(cov_Si, cov_inv_SiSi)[inds[j + 1 :]])
+                mean_transform[..., i, inds[: j + 1]] += coef_R_Si
 
                 # - coef @ R(S)
-                coef_R_S = np.matmul(self.coef[inds[j:]], np.matmul(cov_S, cov_inv_SS)[inds[j:]])
-                mean_transform[i, inds[:j]] -= coef_R_S
+                coef_R_S = np.matmul(self.coef[..., inds[j:]], np.matmul(cov_S, cov_inv_SS)[inds[j:]])
+                mean_transform[..., i, inds[:j]] -= coef_R_S
 
                 # - coef @ (Q(Sui) - Q(S))
-                x_transform[i, i] += self.coef[i]
+                x_transform[..., i, i] += self.coef[..., i]
 
                 # + coef @ R(Sui)
-                x_transform[i, inds[: j + 1]] += coef_R_Si
+                x_transform[..., i, inds[: j + 1]] += coef_R_Si
 
                 # - coef @ R(S)
-                x_transform[i, inds[:j]] -= coef_R_S
+                x_transform[..., i, inds[:j]] -= coef_R_S
 
         mean_transform /= nsamples
         x_transform /= nsamples
         return mean_transform, x_transform
+
+    def _correlation_dependent_values(self, X: npt.NDArray[np.floating[Any]]) -> npt.NDArray[np.floating[Any]]:
+        """Returns the SHAP values as (# samples x # features), with a leading axis for models with several outputs."""
+        X_grouped = np.matmul(X[:, self.valid_inds], self.avg_proj.T)
+        phi = np.matmul(X_grouped, np.swapaxes(self.x_transform, -1, -2)) - self.mean_transformed[..., None, :]
+        phi = np.matmul(phi, self.avg_proj)
+
+        full_phi = np.zeros((*phi.shape[:-1], self.M))
+        full_phi[..., self.valid_inds] = phi
+        return full_phi
 
     @staticmethod
     def _parse_model(model: Any) -> tuple[Any, Any]:
@@ -392,14 +404,7 @@ class LinearExplainer(Explainer):
                 raise InvalidFeaturePerturbationError(
                     "Only feature_perturbation = 'interventional' is supported for sparse data"
                 )
-            phi = (
-                np.matmul(np.matmul(X[:, self.valid_inds], self.avg_proj.T), self.x_transform.T) - self.mean_transformed
-            )
-            phi = np.matmul(phi, self.avg_proj)
-
-            full_phi = np.zeros((phi.shape[0], self.M))
-            full_phi[:, self.valid_inds] = phi
-            phi = full_phi
+            phi = self._correlation_dependent_values(X).reshape(-1, self.M)
 
         elif self.feature_perturbation == "interventional":
             if issparse(X):
@@ -465,15 +470,8 @@ class LinearExplainer(Explainer):
                 raise InvalidFeaturePerturbationError(
                     "Only feature_perturbation = 'interventional' is supported for sparse data"
                 )
-            phi = (
-                np.matmul(np.matmul(X[:, self.valid_inds], self.avg_proj.T), self.x_transform.T) - self.mean_transformed
-            )
-            phi = np.matmul(phi, self.avg_proj)
-
-            full_phi = np.zeros((phi.shape[0], self.M))
-            full_phi[:, self.valid_inds] = phi
-
-            return full_phi
+            phi = self._correlation_dependent_values(X)
+            return phi if phi.ndim == 2 else np.moveaxis(phi, 0, -1)
 
         elif self.feature_perturbation == "interventional":
             if issparse(X):

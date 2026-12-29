@@ -291,3 +291,41 @@ def test_linear_explainer_warns_singular_covariance():
     assert len(user_warnings) == 1, (
         f"Expected a UserWarning about singular covariance matrix but got: {[str(x.message) for x in w]}"
     )
+
+
+@pytest.mark.parametrize("n_outputs", [1, 3, 6])
+def test_correlation_dependent_multi_output(n_outputs):
+    """Each output of a multi-output model should get the values of the matching single-output model."""
+    rs = np.random.RandomState(0)
+    X = rs.normal(size=(100, 5)) @ rs.normal(size=(5, 5))
+    X[:, 1] = X[:, 0]  # test duplicated features
+    X[:, 3] = 7  # test constant features
+    coef = rs.normal(size=(n_outputs, 5))
+    intercept = rs.normal(size=n_outputs)
+
+    # the transforms are estimated from random feature orders, so use the same orders for every model
+    np.random.seed(0)
+    explainer = shap.LinearExplainer((coef, intercept), maskers.Impute(X), nsamples=50)
+    shap_values = explainer.shap_values(X)
+    assert shap_values.shape == (100, 5, n_outputs)
+
+    for i in range(n_outputs):
+        np.random.seed(0)
+        single = shap.LinearExplainer((coef[i], intercept[i]), maskers.Impute(X), nsamples=50)
+        np.testing.assert_allclose(shap_values[..., i], single.shap_values(X), atol=1e-10)
+
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, X @ coef.T + intercept, atol=1e-10)
+
+
+def test_correlation_dependent_multiclass():
+    """Calling the explainer on a multiclass model should explain every class."""
+    X, y = shap.datasets.iris()
+    model = LogisticRegression(max_iter=1000).fit(X, y)
+
+    explainer = shap.LinearExplainer(model, maskers.Impute(X), nsamples=50)
+    explanation = explainer(X)
+    assert explanation.values.shape == (150, 4, 3)
+    np.testing.assert_allclose(explanation.values, explainer.shap_values(X), atol=1e-10)
+    np.testing.assert_allclose(
+        explanation.values.sum(1) + explanation.base_values, model.decision_function(X), atol=1e-10
+    )
