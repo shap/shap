@@ -172,7 +172,11 @@ class PermutationExplainer(Explainer):
         row_values_history = None
         history_pos = 0
         main_effect_values = None
+        history_index = None
         if ninds > 0:
+            if error_bounds and ninds < len(fm):
+                # Map global feature numbers to the compact history before shuffling.
+                history_index = np.cumsum(inds_mask) - 1
             for _ in range(npermutations):
                 # shuffle the indexes so we get a random permutation ordering
                 if row_clustering is not None:
@@ -193,13 +197,7 @@ class PermutationExplainer(Explainer):
                     row_values = np.zeros((len(fm),) + outputs.shape[1:])
 
                     if error_bounds:
-                        row_values_history = np.zeros(
-                            (
-                                2 * npermutations,
-                                len(fm),
-                            )
-                            + outputs.shape[1:]
-                        )
+                        row_values_history = np.empty((2 * npermutations, ninds) + outputs.shape[1:])
 
                 # update our SHAP value estimates
                 forward = outputs[1 : ninds + 1] - outputs[:ninds]
@@ -207,8 +205,9 @@ class PermutationExplainer(Explainer):
                 row_values[inds] += forward
                 row_values[inds] += backward
                 if error_bounds:
-                    row_values_history[history_pos, inds] = forward  # type: ignore[index]
-                    row_values_history[history_pos + 1, inds] = backward  # type: ignore[index]
+                    history_inds = inds if history_index is None else history_index[inds]
+                    row_values_history[history_pos, history_inds] = forward  # type: ignore[index]
+                    row_values_history[history_pos + 1, history_inds] = backward  # type: ignore[index]
                 history_pos += 2
 
             if npermutations == 0:
@@ -235,13 +234,20 @@ class PermutationExplainer(Explainer):
                     + outputs.shape[1:]
                 )
 
+        error_std = None if row_values_history is None else row_values_history.std(0)
+        if history_index is not None:
+            # Features outside the varying set have zero contribution in every permutation.
+            full_error_std = np.zeros_like(row_values)
+            full_error_std[inds_mask] = error_std
+            error_std = full_error_std
+
         return {
             "values": row_values / (2 * npermutations),  # type: ignore[operator]
             "expected_values": expected_value,
             "mask_shapes": fm.mask_shapes,
             "main_effects": main_effect_values,
             "clustering": row_clustering,
-            "error_std": None if row_values_history is None else row_values_history.std(0),
+            "error_std": error_std,
             "output_names": self.model.output_names if hasattr(self.model, "output_names") else None,
         }
 
