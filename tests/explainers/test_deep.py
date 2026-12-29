@@ -711,6 +711,37 @@ def test_pytorch_inplace_activation_as_first_layer():
     np.testing.assert_allclose(actual, expected, atol=1e-6)
 
 
+@pytest.mark.parametrize("ranked_outputs", [None, 1])
+@pytest.mark.parametrize("interim", [False, True])
+def test_pytorch_inplace_first_layer_keeps_the_data(interim, ranked_outputs):
+    """The background data and the samples should not be modified by the model"""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    def explain(inplace):
+        # applying a leaky ReLU twice to a negative value is not the same as applying it once
+        model = nn.Sequential(nn.LeakyReLU(0.5, inplace=inplace), nn.Linear(4, 5), nn.Tanh(), nn.Linear(5, 2))
+        model.load_state_dict(state)
+        data, samples = background.clone(), x.clone()
+        explainer = shap.DeepExplainer((model, model[1]) if interim else model, data)
+        # the check that the values sum up to the model output needs all outputs
+        shap_values = explainer.shap_values(
+            samples, ranked_outputs=ranked_outputs, check_additivity=ranked_outputs is None
+        )
+        assert torch.equal(data, background)
+        assert torch.equal(samples, x)
+        return explainer.expected_value, shap_values if ranked_outputs is None else shap_values[0]
+
+    torch.manual_seed(0)
+    background, x = torch.randn(10, 4), torch.randn(3, 4)
+    state = nn.Sequential(nn.LeakyReLU(0.5), nn.Linear(4, 5), nn.Tanh(), nn.Linear(5, 2)).state_dict()
+
+    expected_value, expected = explain(inplace=False)
+    actual_value, actual = explain(inplace=True)
+    np.testing.assert_allclose(actual_value, expected_value, atol=1e-6)
+    np.testing.assert_allclose(actual, expected, atol=1e-6)
+
+
 def test_pytorch_model_is_restored_after_an_error():
     """A failing forward pass should not leave hooks or changed modules behind"""
     torch = pytest.importorskip("torch")

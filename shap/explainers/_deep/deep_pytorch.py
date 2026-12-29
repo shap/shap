@@ -36,7 +36,7 @@ class PyTorchDeep(Explainer):
             # if we are taking an interim layer, the 'data' is going to be the input
             # of the interim layer; we will capture this using a forward hook
             with torch.no_grad():
-                _ = model(*data)
+                _ = call_on_copies(model, data)
                 interim_inputs = self.layer.target_input
                 if isinstance(interim_inputs, tuple):
                     # this should always be true, but just to be safe
@@ -50,7 +50,7 @@ class PyTorchDeep(Explainer):
         self.multi_output = False
         self.num_outputs = 1
         with torch.no_grad():
-            outputs = model(*data)
+            outputs = call_on_copies(model, data)
 
             # also get the device everything is running on
             self.device = outputs.device
@@ -78,8 +78,7 @@ class PyTorchDeep(Explainer):
 
         self.model.zero_grad()
         X = [x.requires_grad_() for x in inputs]
-        # copies, since a leaf which requires a gradient can't be modified in-place
-        outputs = self.model(*[x.clone() for x in X])
+        outputs = call_on_copies(self.model, X)
         selected = [val for val in outputs[:, idx]]
         grads = []
         if self.interim:
@@ -125,7 +124,7 @@ class PyTorchDeep(Explainer):
 
         if ranked_outputs is not None and self.multi_output:
             with torch.no_grad():
-                model_output_values = self.model(*X)
+                model_output_values = call_on_copies(self.model, X)
             # rank and determine the model outputs that we will explain
             if output_rank_order == "max":
                 _, model_output_ranks = torch.sort(model_output_values, descending=True)
@@ -206,7 +205,7 @@ class PyTorchDeep(Explainer):
         if check_additivity:
             if model_output_values is None:
                 with torch.no_grad():
-                    model_output_values = self.model(*X)
+                    model_output_values = call_on_copies(self.model, X)
 
             _check_additivity(self, model_output_values.cpu(), output_phis)
 
@@ -221,6 +220,15 @@ class PyTorchDeep(Explainer):
             return output_phis, model_output_ranks
         else:
             return output_phis
+
+
+def call_on_copies(model, inputs):
+    """Call the model on copies of its inputs, since it may modify them in-place.
+
+    This keeps the background data and the samples of the caller unchanged. It is also
+    needed for gradients, as a leaf which requires a gradient can't be modified in-place.
+    """
+    return model(*[x.clone() for x in inputs])
 
 
 # Module hooks
