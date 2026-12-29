@@ -1128,11 +1128,6 @@ def _auto_cohorts(shap_values: Explanation, max_cohorts: int) -> Cohorts:
     paths = m.decision_path(shap_values.data).toarray()
     path_names = []
 
-    # Tree splits use row and feature positions, regardless of DataFrame labels.
-    data = shap_values.data
-    if isinstance(data, pd.DataFrame):
-        data = data.iat
-
     # mark each instance with a path name
     for i in range(shap_values.shape[0]):
         name = ""
@@ -1141,9 +1136,9 @@ def _auto_cohorts(shap_values: Explanation, max_cohorts: int) -> Cohorts:
                 feature = m.tree_.feature[j]
                 threshold = m.tree_.threshold[j]
                 if feature >= 0:
-                    val = data[i, feature]
                     name += str(shap_values.feature_names[feature])
-                    if val < threshold:
+                    # Follow the fitted tree: a missing value can take either branch.
+                    if paths[i, m.tree_.children_left[j]]:
                         name += " < "
                     else:
                         name += " >= "
