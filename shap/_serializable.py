@@ -41,7 +41,8 @@ class Serializable:
 
         # here we call the constructor with all the arguments we have loaded
         constructor_args = obj_type.load(in_file, instantiate=False, **kwargs)
-        used_args = inspect.getfullargspec(obj_type.__init__)[0]
+        spec = inspect.getfullargspec(obj_type.__init__)
+        used_args = spec.args + spec.kwonlyargs
         return obj_type(**{k: constructor_args[k] for k in constructor_args if k in used_args})
 
 
