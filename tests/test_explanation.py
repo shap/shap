@@ -263,6 +263,19 @@ def test_auto_cohorts_with_dataframe():
         np.testing.assert_array_equal(cohort.values, values[positions])
 
 
+@pytest.mark.parametrize("missing_value", [0.0, 2.0])
+def test_auto_cohorts_follow_tree_for_missing_values(missing_value):
+    # The tree can route the missing sample to either side of the split.
+    data = np.array([[0.0], [np.nan], [4.0], [5.0]])
+    values = np.array([[0.0], [missing_value], [2.0], [2.0]])
+    exp = shap.Explanation(values=values, data=data, feature_names=["x"])
+
+    groups = exp.cohorts(2).cohorts
+    missing_group = next(group for group in groups.values() if np.isnan(group.data).any())
+    assert len(groups) == 2
+    assert np.all(missing_group.values == missing_value)
+
+
 def test_explanation_slices_pandas_data():
     """Indexing must slice DataFrame data the same way as the values (GH #5330)."""
     df = pd.DataFrame({"a": [10, 20, 30], "b": [1, 2, 3]})
