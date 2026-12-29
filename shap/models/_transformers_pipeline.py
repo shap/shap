@@ -10,6 +10,18 @@ class TransformersPipeline(Model):
     By default transformers pipeline object output lists of dictionaries, not standard
     tensors as expected by SHAP. This class wraps pipelines to make them output nice
     tensor formats.
+
+    For a single output regression model, use a text-classification pipeline
+    configured with the regression model. The default preserves raw scores.
+
+    Examples
+    --------
+    >>> from transformers import pipeline
+    >>> pipe = pipeline("text-classification", model="path/to/regression-model")
+    >>> model = TransformersPipeline(pipe)
+    >>> predictions = model(["Example text"])
+    >>> predictions.shape
+    (1, 1)
     """
 
     def __init__(self, pipeline, rescale_to_logits=False):
