@@ -1124,34 +1124,26 @@ def _auto_cohorts(shap_values: Explanation, max_cohorts: int) -> Cohorts:
     m = sklearn.tree.DecisionTreeRegressor(max_leaf_nodes=max_cohorts)
     m.fit(shap_values.data, shap_values.values)
 
-    # group instances by their decision paths
-    paths = m.decision_path(shap_values.data).toarray()
-    path_names = []
+    # Name each leaf once, keeping the existing root-to-leaf label format.
+    tree = m.tree_
+    leaf_names = {}
+    stack = [(0, "")]
+    while stack:
+        node, path = stack.pop()
+        left, right = tree.children_left[node], tree.children_right[node]
+        if left == right:
+            leaf_names[node] = path
+            continue
 
-    # mark each instance with a path name
-    for i in range(shap_values.shape[0]):
-        name = ""
-        for j in range(len(paths[i])):
-            if paths[i, j] > 0:
-                feature = m.tree_.feature[j]
-                threshold = m.tree_.threshold[j]
-                if feature >= 0:
-                    name += str(shap_values.feature_names[feature])
-                    # Follow the fitted tree: a missing value can take either branch.
-                    if paths[i, m.tree_.children_left[j]]:
-                        name += " < "
-                    else:
-                        name += " >= "
-                    name += str(threshold) + " & "
-        path_names.append(name[:-3])  # the -3 strips off the last unneeded ' & '
-    path_names_arr = np.array(path_names)
+        feature = shap_values.feature_names[tree.feature[node]]
+        threshold = tree.threshold[node]
+        prefix = f"{path} & {feature}" if path else str(feature)
+        stack.append((left, f"{prefix} < {threshold}"))
+        stack.append((right, f"{prefix} >= {threshold}"))
 
-    # split the instances into cohorts by their path names
-    cohorts = {}
-    for name in np.unique(path_names_arr):
-        cohorts[name] = shap_values[path_names_arr == name]
-
-    return Cohorts(**cohorts)
+    # On older scikit-learn versions, decision_path can disagree with apply for NaNs.
+    leaves = m.apply(shap_values.data)
+    return shap_values.cohorts(np.array([leaf_names[leaf] for leaf in leaves]))
 
 
 def list_wrap(x: npt.NDArray[Any] | Any) -> list[npt.NDArray[Any]] | Any:
