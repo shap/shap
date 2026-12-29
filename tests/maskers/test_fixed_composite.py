@@ -55,3 +55,37 @@ def test_serialization_fixedcomposite_masker():
     new_masked_output = new_masker(test_input_mask, test_text)
 
     assert original_masked_output == new_masked_output
+
+
+@pytest.mark.parametrize("background_rows", [1, 3])
+@pytest.mark.parametrize("batch_size", [1, 10])
+def test_fixed_composite_permutation_background_rows(background_rows, batch_size):
+    """Original inputs stay aligned with masked rows, including invariant-row filtering."""
+    background = np.array([[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])[:background_rows]
+    inputs = np.array([[10.0, 20.0], [0.0, 1.0]])
+    weights = np.array([2.0, -3.0])
+    masker = shap.maskers.FixedComposite(shap.maskers.Independent(background))
+
+    def model(masked, original):
+        assert masked.shape == original.shape
+        return (masked - original) @ weights
+
+    explanation = shap.Explainer(model, masker, algorithm="permutation", seed=0)(
+        inputs, max_evals=5, batch_size=batch_size
+    )
+    expected_values = (inputs - background.mean(axis=0)) * weights
+    np.testing.assert_allclose(explanation.values, expected_values)
+    np.testing.assert_allclose(explanation.base_values, -expected_values.sum(axis=1))
+    np.testing.assert_allclose(explanation.base_values + explanation.values.sum(axis=1), 0)
+
+
+@pytest.mark.parametrize("background_rows", [1, 3])
+def test_fixed_composite_repeats_original_rows(background_rows):
+    """Each masked background row has a matching original input row."""
+    background = np.arange(6.0).reshape(3, 2)[:background_rows]
+    original = np.array([10.0, 20.0])
+    masker = shap.maskers.FixedComposite(shap.maskers.Independent(background))
+    masked, unmasked = masker(np.array([False, True]), original)
+    np.testing.assert_array_equal(masked[:, 0], background[:, 0])
+    np.testing.assert_array_equal(masked[:, 1], original[1])
+    np.testing.assert_array_equal(unmasked, np.repeat(original[None, :], background_rows, axis=0))
