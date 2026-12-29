@@ -424,7 +424,8 @@ class LinearExplainer(Explainer):
 
         return {
             "values": phi.T,
-            "expected_values": self.expected_value,
+            # values of a single output are returned without an output axis, so drop it here as well
+            "expected_values": np.squeeze(self.expected_value)[()],
             "mask_shapes": (X.shape[1:],),
             "main_effects": phi.T,
             "clustering": None,

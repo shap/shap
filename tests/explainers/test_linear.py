@@ -316,6 +316,31 @@ def test_correlation_dependent_multi_output(n_outputs):
 
     np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, X @ coef.T + intercept, atol=1e-10)
 
+    # the callable drops the output axis of a single output, for the values and the base values alike
+    explanation = explainer(X)
+    assert isinstance(explanation, shap.Explanation)
+    output_shape = () if n_outputs == 1 else (n_outputs,)
+    assert explanation.values.shape == (100, 5, *output_shape)
+    assert explanation.base_values.shape == (100, *output_shape)
+    predictions = (X @ coef.T + intercept).reshape(100, *output_shape)
+    np.testing.assert_allclose(explanation.values.sum(1) + explanation.base_values, predictions, atol=1e-10)
+
+
+@pytest.mark.parametrize("masker", [maskers.Independent, maskers.Impute])
+def test_single_output_with_output_axis(masker):
+    """Values and base values should add up when the only output comes with an output axis."""
+    rs = np.random.RandomState(0)
+    X = rs.normal(size=(50, 3))
+    coef, intercept = np.array([[1.0, 2.0, 3.0]]), np.array([0.5])
+
+    explanation = shap.LinearExplainer((coef, intercept), masker(X))(X[:10])
+    assert isinstance(explanation, shap.Explanation)
+    assert explanation.values.shape == (10, 3)
+    assert explanation.base_values.shape == (10,)
+    np.testing.assert_allclose(
+        explanation.values.sum(1) + explanation.base_values, X[:10] @ coef[0] + intercept[0], atol=1e-10
+    )
+
 
 def test_correlation_dependent_multiclass():
     """Calling the explainer on a multiclass model should explain every class."""
@@ -324,6 +349,7 @@ def test_correlation_dependent_multiclass():
 
     explainer = shap.LinearExplainer(model, maskers.Impute(X), nsamples=50)
     explanation = explainer(X)
+    assert isinstance(explanation, shap.Explanation)
     assert explanation.values.shape == (150, 4, 3)
     np.testing.assert_allclose(explanation.values, explainer.shap_values(X), atol=1e-10)
     np.testing.assert_allclose(
