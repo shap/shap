@@ -28,11 +28,12 @@ reviews:
   path_instructions:
     - path: "shap/**/*.py"
       instructions: |
-        Focus on numerical correctness of SHAP value computations (e.g. additivity:
-        SHAP values plus the base value should sum to the model output), handling of
-        edge cases such as empty inputs, single samples, multi-output models and
-        pandas vs. numpy inputs. Flag changes to public APIs that lack deprecation
-        handling or documentation updates.
+        For every bug you find, check whether this pull request introduced it or whether it
+        already exists on main. Count a bug as introduced when the pull request makes it
+        reachable or makes it worse.
+        Report a bug that already exists on main only when it is the problem the pull request
+        sets out to solve, or very close to it, such as the same bug in another code path.
+        In those comments, say that the bug exists on main and why it is in scope.
     - path: "shap/cext/**"
       instructions: |
         This is the C++ tree SHAP implementation. Check for out-of-bounds access,
