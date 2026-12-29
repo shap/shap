@@ -46,8 +46,8 @@ def test_front_page_model_agnostic():
 
     # train a SVM classifier
     X_train, X_test, Y_train, _ = train_test_split(*shap.datasets.iris(), test_size=0.2, random_state=0)
-    svm = sklearn.svm.SVC(kernel="rbf", probability=True)
-    svm.fit(X_train, Y_train)
+    svm = sklearn.calibration.CalibratedClassifierCV(sklearn.svm.SVC(kernel="rbf"), ensemble=False)
+    svm.fit(X_train.values, Y_train)
 
     # use Kernel SHAP to explain test set predictions
     explainer = shap.SamplingExplainer(svm.predict_proba, X_train, nsamples=100)
