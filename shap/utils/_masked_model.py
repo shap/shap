@@ -128,13 +128,10 @@ class MaskedModel:
                 # subset the masked input to only the rows that vary
                 if num_varying_rows[batch_ind + i] != num_mask_samples[i]:
                     if len(self.args) == 1:
-                        # _ = masked_inputs[varying_rows[-1]]
-                        # _ = masked_inputs[varying_rows[-1]]
-                        # _ = masked_inputs[varying_rows[-1]]
-                        masked_inputs_subset = masked_inputs[0][varying_rows[-1]]
+                        masked_inputs = tuple(v[varying_rows[-1]] for v in masked_inputs)
                     else:
                         masked_inputs_subset = [v[varying_rows[-1]] for v in zip(*masked_inputs[0])]
-                    masked_inputs = (masked_inputs_subset,) + masked_inputs[1:]
+                        masked_inputs = (masked_inputs_subset,) + masked_inputs[1:]
 
                 # define no. of list based on output of masked_inputs
                 if len(all_masked_inputs) != len(masked_inputs):

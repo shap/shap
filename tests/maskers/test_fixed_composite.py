@@ -59,12 +59,19 @@ def test_serialization_fixedcomposite_masker():
 
 @pytest.mark.parametrize("background_rows", [1, 3])
 @pytest.mark.parametrize("batch_size", [1, 10])
-def test_fixed_composite_permutation_background_rows(background_rows, batch_size):
+@pytest.mark.parametrize("return_tuple", [False, True])
+def test_fixed_composite_permutation_background_rows(background_rows, batch_size, return_tuple):
     """Original inputs stay aligned with masked rows, including invariant-row filtering."""
     background = np.array([[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])[:background_rows]
     inputs = np.array([[10.0, 20.0], [0.0, 1.0]])
     weights = np.array([2.0, -3.0])
-    masker = shap.maskers.FixedComposite(shap.maskers.Independent(background))
+
+    class ArrayMasker(shap.maskers.Independent):
+        def __call__(self, mask, x):
+            return super().__call__(mask, x)[0]
+
+    underlying = shap.maskers.Independent(background) if return_tuple else ArrayMasker(background)
+    masker = shap.maskers.FixedComposite(underlying)
 
     def model(masked, original):
         assert masked.shape == original.shape

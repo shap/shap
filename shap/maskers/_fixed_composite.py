@@ -41,12 +41,12 @@ class FixedComposite(Masker):
     def __call__(self, mask, *args):
         """Computes mask on the args using the masker data attribute and returns tuple containing masked input with args."""
         masked_X = self.masker(mask, *args)
-        wrapped_args_list = []
-        for item in args:
-            wrapped_args_list.append(np.array([item]))
-        wrapped_args = tuple(wrapped_args_list)
         if not isinstance(masked_X, tuple):
             masked_X = (masked_X,)
+        wrapped_args_list = []
+        for item in args:
+            wrapped_args_list.append(np.repeat(np.array([item]), len(masked_X[0]), axis=0))
+        wrapped_args = tuple(wrapped_args_list)
         return masked_X + wrapped_args
 
     def save(self, out_file):
