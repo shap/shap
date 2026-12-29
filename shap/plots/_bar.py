@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import scipy
+from matplotlib.ticker import AutoMinorLocator, NullLocator
 
 from .. import Cohorts, Explanation
 from ..utils import format_value, ordinal_str
@@ -272,6 +273,10 @@ def bar(
             edgecolor=(1, 1, 1, 0.8),
             label=f"{cohort_labels[i]} [{cohort_sizes[i] if i < len(cohort_sizes) else None}]",
         )
+
+    # AutoMinorLocator assumes equal spacing and would subdivide the 1e-8 label offset.
+    if isinstance(ax.yaxis.get_minor_locator(), AutoMinorLocator):
+        ax.yaxis.set_minor_locator(NullLocator())
 
     # draw the yticks (the 1e-8 is so matplotlib 3.3 doesn't try and collapse the ticks)
     ax.set_yticks(list(y_pos) + list(y_pos + 1e-8), yticklabels + [t.split("=")[-1] for t in yticklabels], fontsize=13)

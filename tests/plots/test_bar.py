@@ -3,6 +3,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.ticker import AutoMinorLocator, FixedLocator
 
 import shap
 from shap.utils._exceptions import DimensionError
@@ -54,6 +55,29 @@ def test_bar(explainer):
     shap.plots.bar(shap_values, show=False)
     plt.tight_layout()
     return fig
+
+
+def test_bar_with_automatic_minor_ticks():
+    """Drawing the paired y labels must not generate millions of minor ticks (#4061)."""
+
+    class GuardedAutoMinorLocator(AutoMinorLocator):
+        def __call__(self):
+            pytest.fail("AutoMinorLocator would use the label offset as the tick spacing")
+
+    fig, ax = plt.subplots()
+    ax.yaxis.set_minor_locator(GuardedAutoMinorLocator())
+    x_locator = AutoMinorLocator()
+    ax.xaxis.set_minor_locator(x_locator)
+    shap.plots.bar(shap.Explanation(np.array([1.0])), ax=ax, show=False)
+    fig.canvas.draw()
+    assert ax.xaxis.get_minor_locator() is x_locator
+
+
+def test_bar_preserves_custom_minor_ticks():
+    _, ax = plt.subplots()
+    ax.yaxis.set_minor_locator(FixedLocator([1.5]))
+    shap.plots.bar(shap.Explanation(np.array([1.0, 2.0])), ax=ax, show=False)
+    np.testing.assert_array_equal(ax.get_yticks(minor=True), [1.5])
 
 
 @pytest.mark.mpl_image_compare
