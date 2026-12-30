@@ -72,7 +72,7 @@ class MaskedModel:
             return self._full_masking_call(masks, batch_size=batch_size)
 
     def _full_masking_call(self, masks, zero_index=None, batch_size=None):
-        from ..maskers import FixedComposite
+        from ..maskers import FixedComposite, OutputComposite
 
         if batch_size is None:
             batch_size = len(masks)
@@ -130,10 +130,13 @@ class MaskedModel:
                 # subset the masked input to only the rows that vary
                 if num_varying_rows[batch_ind + i] != num_mask_samples[i]:
                     if len(self.args) == 1:
-                        if isinstance(self.masker, FixedComposite):
-                            # FixedComposite repeats originals per background row; other
-                            # maskers can return per-mask outputs of the same length.
-                            masked_inputs = tuple(v[varying_rows[-1]] for v in masked_inputs)
+                        if isinstance(self.masker, (FixedComposite, OutputComposite)):
+                            # Wrapper metadata distinguishes repeated originals from
+                            # per-mask outputs, including nested wrapper compositions.
+                            masked_inputs = tuple(
+                                v[varying_rows[-1]] if aligned else v
+                                for v, aligned in zip(masked_inputs, self.masker._row_aligned_outputs, strict=True)
+                            )
                         else:
                             masked_inputs = (masked_inputs[0][varying_rows[-1]],) + masked_inputs[1:]
                     else:

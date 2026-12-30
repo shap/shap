@@ -121,3 +121,41 @@ def test_output_composite_preserves_per_mask_outputs(batch_size, output_width):
     np.testing.assert_allclose(explanation.values, (inputs - background.mean(axis=0)) * weights)
     np.testing.assert_allclose(explanation.base_values, background.mean(axis=0) @ weights)
     np.testing.assert_allclose(explanation.base_values + explanation.values.sum(axis=1), inputs @ weights)
+
+
+@pytest.mark.parametrize("batch_size", [1, 10])
+@pytest.mark.parametrize("output_width", [1, 3])
+@pytest.mark.parametrize("wrappers", ["FO", "OF", "FOF", "FFOO"])
+def test_nested_composites_preserve_output_rows(batch_size, output_width, wrappers):
+    """Nested wrappers distinguish background rows from complete per-mask vectors."""
+    background = np.array([[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])
+    inputs = background[:1]
+    weights = np.array([2.0, -3.0])
+    masker = shap.maskers.Independent(background)
+    kinds = []
+    for wrapper in reversed(wrappers):
+        if wrapper == "F":
+            masker = shap.maskers.FixedComposite(masker)
+        else:
+            # Exercise tuple-valued generated outputs as well as unequal row counts.
+            masker = shap.maskers.OutputComposite(
+                masker, lambda x: (x.sum() + np.arange(output_width), np.array([x.sum()]))
+            )
+        kinds.extend(["original"] if wrapper == "F" else ["vector", "scalar"])
+
+    def model(masked, *auxiliary):
+        for kind, value in zip(kinds, auxiliary, strict=True):
+            if kind == "original":
+                np.testing.assert_array_equal(value, np.tile(inputs, (len(masked), 1)))
+            else:
+                width = output_width if kind == "vector" else 1
+                vectors = value.reshape(-1, width)
+                np.testing.assert_array_equal(vectors, np.tile(np.arange(1, width + 1), (len(vectors), 1)))
+        return masked @ weights
+
+    explanation = shap.Explainer(model, masker, algorithm="permutation", seed=0)(
+        inputs, max_evals=5, batch_size=batch_size
+    )
+    np.testing.assert_allclose(explanation.values, (inputs - background.mean(axis=0)) * weights)
+    np.testing.assert_allclose(explanation.base_values, background.mean(axis=0) @ weights)
+    np.testing.assert_allclose(explanation.base_values + explanation.values.sum(axis=1), inputs @ weights)
