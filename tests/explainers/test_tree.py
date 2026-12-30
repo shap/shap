@@ -12,7 +12,12 @@ import pytest
 import scipy.sparse
 import sklearn
 import sklearn.pipeline
-from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor, RandomForestClassifier
+from sklearn.ensemble import (
+    GradientBoostingClassifier,
+    GradientBoostingRegressor,
+    RandomForestClassifier,
+    RandomForestRegressor,
+)
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.utils import check_array
 
@@ -133,7 +138,7 @@ def _conditional_expectation(tree, S, x):
         rc = tree.children_right[tree_ind, node_ind]
         if lc < 0:
             result = tree.values[tree_ind, node_ind]
-            # Previously the result was an array of one element, which was then implicity converted to a float
+            # Previously the result was an array of one element, which was then implicitly converted to a float
             # Make this conversion explicit:
             assert len(result) == 1
             return result[0]
@@ -1329,15 +1334,30 @@ class TestExplainerXGBoost:
     Included models:
         * XGBRegressor
         * XGBClassifier
-        * XGBRFRegressor
-        * XGBRFClassifier
+        * XGBRegressor / XGBClassifier configured as a random forest
         * XGBRanker
     """
 
     xgboost = pytest.importorskip("xgboost")
 
-    regressors = [xgboost.XGBRegressor, xgboost.XGBRFRegressor]
-    classifiers = [xgboost.XGBClassifier, xgboost.XGBRFClassifier]
+    # XGBRFRegressor and XGBRFClassifier are deprecated in XGBoost. These are the
+    # parameters they set, applied to the boosting estimators as XGBoost recommends.
+    rf_params = {
+        "n_estimators": 1,
+        "num_parallel_tree": 100,
+        "learning_rate": 1.0,
+        "subsample": 0.8,
+        "colsample_bynode": 0.8,
+        "reg_lambda": 1e-5,
+    }
+    regressors = [
+        pytest.param(xgboost.XGBRegressor, id="XGBRegressor"),
+        pytest.param(functools.partial(xgboost.XGBRegressor, **rf_params), id="XGBRegressor-rf"),
+    ]
+    classifiers = [
+        pytest.param(xgboost.XGBClassifier, id="XGBClassifier"),
+        pytest.param(functools.partial(xgboost.XGBClassifier, **rf_params), id="XGBClassifier-rf"),
+    ]
 
     @pytest.mark.parametrize("Reg", regressors)
     def test_xgboost_regression(self, Reg):
@@ -1397,7 +1417,7 @@ class TestExplainerXGBoost:
 
         assert np.allclose(shap_values[0, :], _brute_force_tree_shap(explainer.model, X[0, :]))
 
-    # TODO: test against multiclass XGBRFClassifier
+    # TODO: test against a multiclass random forest (num_parallel_tree > 1)
     def test_xgboost_multiclass(self):
         # train XGBoost model
         X, y = shap.datasets.iris()
@@ -1424,11 +1444,6 @@ class TestExplainerXGBoost:
 
         # ensure plot works for first class
         shap.dependence_plot(0, explanation[..., 0].values, X, show=False)
-
-        with pytest.raises(NotImplementedError, match="random forest"):
-            clf = self.xgboost.XGBRFClassifier(n_estimators=2)
-            clf.fit(X, y)
-            shap.TreeExplainer(clf).model.predict(X)
 
         with pytest.raises(NotImplementedError, match="random forest"):
             clf = self.xgboost.XGBClassifier(n_estimators=2, num_parallel_tree=3)
@@ -3124,6 +3139,23 @@ def test_quadrature_legacy_pickle_defaults_to_original(interactions):
     np.testing.assert_array_equal(actual.base_values, expected.base_values)
 
 
+@pytest.mark.parametrize("interactions", [False, True])
+def test_explainer_saved_before_full_tree_expected_value(interactions):
+    """Explainers pickled before full_tree_expected_value existed must still work (GH #5452)."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(100, 3))
+    model = GradientBoostingRegressor(n_estimators=10, max_depth=2, random_state=0).fit(X, X[:, 0] + X[:, 1] ** 2)
+    explainer = shap.TreeExplainer(model)
+    expected = explainer(X[:10], interactions=interactions)
+
+    # restoring skips __init__, so the attribute is missing in older pickles
+    del explainer.full_tree_expected_value
+    restored = pickle.loads(pickle.dumps(explainer))
+    actual = restored(X[:10], interactions=interactions)
+    np.testing.assert_allclose(actual.values, expected.values)
+    np.testing.assert_allclose(actual.base_values, expected.base_values)
+
+
 @pytest.mark.parametrize("depth", [50, 80])
 @pytest.mark.parametrize("interactions", [False, True])
 def test_quadrature_deep_tree_stability(depth, interactions):
@@ -3677,6 +3709,36 @@ def test_xgboost_custom_missing_value_raises():
 
     with pytest.raises(NotImplementedError, match="built with missing=0.0"):
         shap.TreeExplainer(model, X)
+
+
+@pytest.mark.parametrize("model_class", [GradientBoostingRegressor, RandomForestRegressor])
+@pytest.mark.parametrize(
+    "feature_perturbation, use_background, approximate",
+    [
+        ("interventional", True, False),
+        ("tree_path_dependent", True, False),
+        ("tree_path_dependent", False, False),
+        ("tree_path_dependent", False, True),
+    ],
+)
+def test_tree_limit_sets_expected_value_and_additivity(model_class, feature_perturbation, use_background, approximate):
+    """The base value and the additivity check must use the same trees as the SHAP values (GH #5452)."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    y = X[:, 0] + X[:, 1] ** 2
+    model = model_class(n_estimators=20, max_depth=3, random_state=0).fit(X, y)
+    background = X[:50] if use_background else None
+    explainer = shap.TreeExplainer(model, background, feature_perturbation=feature_perturbation)
+    default_expected_value = explainer.expected_value
+
+    shap_values = explainer.shap_values(X[:10], tree_limit=5, approximate=approximate)
+    np.testing.assert_allclose(
+        shap_values.sum(1) + explainer.expected_value, explainer.model.predict(X[:10], tree_limit=5), atol=1e-6
+    )
+
+    shap_values = explainer.shap_values(X[:10], approximate=approximate)
+    assert explainer.expected_value == pytest.approx(default_expected_value)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X[:10]), atol=1e-6)
 
 
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
