@@ -645,6 +645,7 @@ class _PyTorchGradient(Explainer):
                 for k in range(nsamples):
                     rind = np.random.choice(self.data[0].shape[0])
                     t = np.random.uniform()
+                    endpoints = []  # for interim layers: the sample and the background sample, per model input
                     for a in range(len(X)):
                         if self.local_smoothing > 0:
                             # local smoothing is added to the base input, unlike in the TF gradient explainer
@@ -657,20 +658,23 @@ class _PyTorchGradient(Explainer):
                         samples_input[a][k] = (
                             (t * x + (1 - t) * (self.model_inputs[a][rind]).clone().detach()).clone().detach()
                         )
-                        if self.input_handle is None:
+                        if self.interim:
+                            endpoints.append(torch.stack([x, self.model_inputs[a][rind]]).to(samples_input[a].dtype))
+                        else:
                             samples_delta[a][k] = (x - (self.data[a][rind]).clone().detach()).cpu().numpy()
 
                     if self.interim is True:
                         with torch.no_grad():
-                            _ = self.model(*[samples_input[a][k].unsqueeze(0) for a in range(len(X))])
+                            # the difference has to be taken at the input of the layer, not of the model
+                            _ = self.model(*endpoints)
                             interim_inputs = self.layer.target_input  # type: ignore[union-attr]
                             del self.layer.target_input  # type: ignore[union-attr]
                             if isinstance(interim_inputs, tuple):
                                 # this should always be true, but just to be safe
                                 for a in range(len(interim_inputs)):
-                                    samples_delta[a][k] = interim_inputs[a].cpu().numpy()
+                                    samples_delta[a][k] = (interim_inputs[a][0] - interim_inputs[a][1]).cpu().numpy()
                             else:
-                                samples_delta[0][k] = interim_inputs.cpu().numpy()  # type: ignore[attr-defined]
+                                samples_delta[0][k] = (interim_inputs[0] - interim_inputs[1]).cpu().numpy()
 
                 # compute the gradients at all the sample points
                 find = model_output_ranks[j, i]
