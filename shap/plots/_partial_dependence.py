@@ -49,7 +49,15 @@ def partial_dependence(
     ax=None,
     show=True,
 ):
-    """A basic partial dependence plot function."""
+    """A basic partial dependence plot function.
+
+    ``model_expected_value`` controls the horizontal ``E[f(x)]`` reference line:
+    ``True`` computes the model mean over ``data``; ``False`` or ``None`` falls back
+    to ``shap_values.base_values`` when ``shap_values`` is provided (and omits the
+    line otherwise); a finite numeric scalar draws the line at that value even when
+    ``shap_values`` is provided. Non-bool/non-numeric inputs raise ``TypeError``, and
+    ``NaN`` raises ``ValueError``.
+    """
     if isinstance(data, Explanation):
         features = data.data
         shap_values = data
@@ -170,7 +178,7 @@ def partial_dependence(
         elif model_expected_value is None:
             expected_value = shap_values.base_values if shap_values is not None else None
         elif isinstance(model_expected_value, (int, float, np.integer, np.floating)):
-            if np.isnan(model_expected_value):
+            if isinstance(model_expected_value, (float, np.floating)) and np.isnan(model_expected_value):
                 raise ValueError("`model_expected_value` cannot be NaN.")
             expected_value = (
                 model_expected_value.item() if isinstance(model_expected_value, np.generic) else model_expected_value

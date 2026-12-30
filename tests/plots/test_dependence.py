@@ -44,7 +44,7 @@ def test_dependence_use_line_collection_bug():
     )
 
 
-@pytest.mark.parametrize("expected_val", [0, 0.0, 0.5, np.float64(-0.25)])
+@pytest.mark.parametrize("expected_val", [0, 0.0, 0.5, np.float64(-0.25), 2**64])
 def test_partial_dependence_numeric_model_expected_value(expected_val):
     """Numeric `model_expected_value` should draw E[f(x)] at that value without shap_values."""
     X = np.random.default_rng(0).normal(size=(20, 3))
