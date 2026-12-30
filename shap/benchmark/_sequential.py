@@ -182,7 +182,9 @@ class SequentialPerturbation:
         if pbar is not None:
             pbar.close()
 
-        self.score_values.append(np.array(svals))
+        # each sample can have a different number of features (e.g. tokens in text), so the curves can have
+        # different lengths; keep them as a list and interpolate them onto a common grid below
+        self.score_values.append(svals)
 
         # if self.sort_order == "negative":
         #     curve_sign = -1
