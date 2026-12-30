@@ -43,6 +43,5 @@ repos:
         notebooks/tabular_examples/model_agnostic/Squashing.Effect.ipynb|
 
         notebooks/tabular_examples/tree_based_models/Perfomance.Comparison.ipynb|
-        notebooks/text_examples/sentiment_analysis/Emotion.classification.multiclass.example.ipynb|
         notebooks/text_examples/sentiment_analysis/Keras.LSTM.for.IMDB.Sentiment.Classification.ipynb|
       )$
