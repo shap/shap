@@ -1901,7 +1901,7 @@ class TreeEnsemble:
         if X.dtype != self.input_dtype:
             X = X.astype(self.input_dtype)
 
-        if not np.isnan(self.missing_value):
+        if not np.isnan(getattr(self, "missing_value", np.nan)):
             # the model reads this value as missing, so we make it NaN
             if self.model_type in ("lightgbm", "gpboost"):
                 # LightGBM reads every value within its kZeroThreshold (1e-35f) of 0 as 0
