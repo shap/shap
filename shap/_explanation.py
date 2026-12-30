@@ -1124,6 +1124,10 @@ def _auto_cohorts(shap_values: Explanation, max_cohorts: int) -> Cohorts:
     m = sklearn.tree.DecisionTreeRegressor(max_leaf_nodes=max_cohorts)
     m.fit(shap_values.data, shap_values.values)
 
+    feature_names = shap_values.feature_names
+    if feature_names is None and isinstance(shap_values.data, pd.DataFrame):
+        feature_names = shap_values.data.columns
+
     # Name each leaf once, keeping the existing root-to-leaf label format.
     tree = m.tree_
     leaf_names = {}
@@ -1135,7 +1139,8 @@ def _auto_cohorts(shap_values: Explanation, max_cohorts: int) -> Cohorts:
             leaf_names[node] = path
             continue
 
-        feature = shap_values.feature_names[tree.feature[node]]
+        index = tree.feature[node]
+        feature = feature_names[index] if feature_names is not None else f"Feature {index}"
         threshold = tree.threshold[node]
         prefix = f"{path} & {feature}" if path else str(feature)
         stack.append((left, f"{prefix} < {threshold}"))
