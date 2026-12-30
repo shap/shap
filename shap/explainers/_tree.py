@@ -157,11 +157,11 @@ def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.Data
         mappings = model.category_mappings
         train_categories: list[Any] = []
         for column, X_column_categories in zip(categorical_columns, feature_categories):
-            if mappings and column not in mappings:
+            if len(mappings) > 0 and column not in mappings:
                 raise ValueError(
                     f"Column {X.columns[column]!r} is a pandas categorical, but the model was trained on it as a number."
                 )
-            categories = mappings[column] if mappings else X_column_categories
+            categories = mappings[column] if len(mappings) > 0 else X_column_categories
             if categories is None:
                 raise ValueError(
                     "XGBoost 3.1 to 3.3 save category labels that are not ASCII wrongly, so the categories of"
@@ -179,7 +179,9 @@ def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.Data
         if train_categories is None:  # the model was not trained on a DataFrame
             train_categories = feature_categories
         if len(train_categories) != len(categorical_columns):  # LightGBM raises for this too
-            raise ValueError("The pandas categorical columns of X do not match the ones the model was trained on.")
+            raise ValueError(
+                "The pandas categorical columns of the given data do not match the ones the model was trained on."
+            )
     else:
         return X
     X = X.copy(deep=False)
