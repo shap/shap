@@ -156,23 +156,40 @@ def partial_dependence(
             ax3.tick_params(length=0, labelsize=11)
             ax1.axvline(mval, color="#999999", zorder=-1, linestyle="--", linewidth=1)
 
-        if model_expected_value is not False or shap_values is not None:
-            if model_expected_value is True:
+        expected_value: typing.Any
+        if isinstance(model_expected_value, (bool, np.bool_)):
+            if model_expected_value:
                 if use_dataframe:
-                    model_expected_value = model(pd.DataFrame(features, columns=feature_names)).mean()
+                    expected_value = model(pd.DataFrame(features, columns=feature_names)).mean()
                 else:
-                    model_expected_value = model(features).mean()
+                    expected_value = model(features).mean()
+            elif shap_values is not None:
+                expected_value = shap_values.base_values
             else:
-                model_expected_value = shap_values.base_values
+                expected_value = None
+        elif model_expected_value is None:
+            expected_value = shap_values.base_values if shap_values is not None else None
+        elif isinstance(model_expected_value, (int, float, np.integer, np.floating)):
+            if np.isnan(model_expected_value):
+                raise ValueError("`model_expected_value` cannot be NaN.")
+            expected_value = (
+                model_expected_value.item() if isinstance(model_expected_value, np.generic) else model_expected_value
+            )
+        else:
+            raise TypeError(
+                f"`model_expected_value` must be a bool or numeric scalar, got {type(model_expected_value).__name__}."
+            )
+
+        if expected_value is not None:
             ymin, ymax = ax1.get_ylim()
             ax4 = ax2.twinx()
             ax4.set_ylim(ymin, ymax)
-            ax4.set_yticks([model_expected_value])
+            ax4.set_yticks([expected_value])
             ax4.set_yticklabels(["E[f(x)]"])
             ax4.spines["right"].set_visible(False)
             ax4.spines["top"].set_visible(False)
             ax4.tick_params(length=0, labelsize=11)
-            ax1.axhline(model_expected_value, color="#999999", zorder=-1, linestyle="--", linewidth=1)
+            ax1.axhline(expected_value, color="#999999", zorder=-1, linestyle="--", linewidth=1)
 
         if shap_values is not None:
             # vals = shap_values.values[:, ind]
