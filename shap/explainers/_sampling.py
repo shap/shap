@@ -147,7 +147,7 @@ class SamplingExplainer(KernelExplainer):
             self.X_masked = np.zeros((nsamples_each1.max() * 2, self.data.data.shape[1]))
             for i, ind in enumerate(self.varyingInds):
                 phi[ind, :], phi_var[ind, :] = self.sampling_estimate(
-                    ind, self.model.f, instance.x, self.data.data, nsamples=nsamples_each1[i]
+                    ind, self.model.f, instance.x, self.data.data, nsamples=int(nsamples_each1[i])
                 )
 
             # optimally allocate samples according to the variance
@@ -195,7 +195,7 @@ class SamplingExplainer(KernelExplainer):
                 phi[:, i] += adj
 
         if phi.shape[1] == 1:
-            phi = phi[:, 0]
+            return phi[:, 0]
 
         return phi
 

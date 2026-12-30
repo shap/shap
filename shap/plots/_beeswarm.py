@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import warnings
-from typing import Literal
+from typing import Any, Literal
 
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 import scipy.cluster
 import scipy.sparse
@@ -764,6 +765,7 @@ def summary_legacy(
     if max_display is None:
         max_display = 20
 
+    feature_order: npt.NDArray[Any]
     if sort:
         # order features by the sum of their effect magnitudes
         if multi_class:

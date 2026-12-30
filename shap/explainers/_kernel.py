@@ -582,7 +582,7 @@ class KernelExplainer(Explainer):
             varying = np.zeros(self.data.groups_size)
             for i in range(self.data.groups_size):
                 inds = self.data.groups[i]  # type: ignore[index]
-                x_group = x[0, inds]
+                x_group: Any = x[0, inds]
                 if scipy.sparse.issparse(x_group):
                     if all(j not in x.nonzero()[1] for j in inds):
                         varying[i] = False

@@ -66,8 +66,7 @@ def __decision_plot_matplotlib(
         plt.axhline(y=i, color=y_demarc_color, lw=0.5, dashes=(1, 5), zorder=-1)
 
     # initialize highlighting
-    linestyle = np.array("-", dtype=object)
-    linestyle = np.repeat(linestyle, cumsum.shape[0])
+    linestyle = np.repeat(np.array("-", dtype=object), cumsum.shape[0])
     linewidth = np.repeat(1, cumsum.shape[0])
     if highlight is not None:
         linestyle[highlight] = "-."
