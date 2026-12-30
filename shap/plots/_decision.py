@@ -528,7 +528,7 @@ def decision(
         # create a symmetric axis around base_value
         n, m = (base_value - xmin), (xmax - base_value)
         if n > m:
-            xlim = (base_value - n, base_value + m)
+            xlim = (base_value - n, base_value + n)
         else:
             xlim = (base_value - m, base_value + m)
         # Adjust xlim to include a little visual margin.
