@@ -437,6 +437,58 @@ def test_pytorch_multiple_inputs_multiple_outputs(random_seed):
     np.testing.assert_allclose(sums + expected_value, outputs, atol=1e-5)
 
 
+def test_pytorch_interim_layer_is_relative_to_background(random_seed):
+    """Attributions for the input of a layer are based on the difference to the background."""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    torch.manual_seed(random_seed)
+    model = nn.Sequential(nn.Linear(4, 8), nn.Tanh(), nn.Linear(8, 2)).eval()
+    # not centered at zero, so that ignoring the background matters
+    background = torch.randn(10, 4) + 3
+    x = torch.randn(2, 4) + 3
+
+    def explain(model):
+        return shap.GradientExplainer(model, background).shap_values(x, nsamples=1000, rseed=random_seed)
+
+    # the input of the first layer is the input of the model
+    np.testing.assert_allclose(explain((model, model[0])), explain(model), atol=1e-5)
+
+    # the last layer is linear, so the exact values are known
+    with torch.no_grad():
+        hidden = model[:2]
+        difference = hidden(x) - hidden(background).mean(0)
+        expected = (difference[..., None] * model[2].weight.T).numpy()
+    np.testing.assert_allclose(explain((model, model[2])), expected, atol=5e-2)
+
+
+def test_pytorch_interim_layer_multiple_inputs(random_seed):
+    """A layer with several inputs, in a model with several inputs."""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    torch.manual_seed(random_seed)
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.bilinear = nn.Bilinear(3, 4, 5)
+            self.linear = nn.Linear(5, 1)
+
+        def forward(self, x1, x2):
+            return self.linear(torch.tanh(self.bilinear(x1, x2)))
+
+    model = Net()
+    background = [torch.randn(10, 3) + 1, torch.randn(10, 4) + 1]
+    x = [torch.randn(2, 3) + 1, torch.randn(2, 4) + 1]
+
+    expected = shap.GradientExplainer(model, background).shap_values(x, nsamples=100, rseed=random_seed)
+    values = shap.GradientExplainer((model, model.bilinear), background).shap_values(x, nsamples=100, rseed=random_seed)
+    assert len(values) == len(expected) == 2
+    for value, exp in zip(values, expected):
+        np.testing.assert_allclose(value, exp, atol=1e-5)
+
+
 @pytest.mark.parametrize("input_type", ["numpy", "dataframe"])
 def test_tf_input(random_seed, input_type):
     """Test tabular (batch_size, features) pd.DataFrame and numpy input."""
