@@ -3701,14 +3701,69 @@ def test_pandas_categorical_column_with_non_code_categories_raises():
             explainer_class(model, X)
 
 
-def test_xgboost_custom_missing_value_raises():
+@pytest.mark.parametrize("missing", [0.0, -999.0, 0.1])
+def test_xgboost_custom_missing_value(missing):
+    """XGBoost reads values equal to the model's missing value as missing, like NaN, so shap must too."""
     xgboost = pytest.importorskip("xgboost")
-    X = np.repeat([0.0, 1.0, 2.0], 20)[:, None]
-    y = np.repeat([1.0, 2.0, 3.0], 20)
-    model = xgboost.XGBRegressor(n_estimators=2, missing=0.0).fit(X, y)
+    rng = np.random.default_rng(0)
+    X = rng.integers(0, 4, size=(300, 3)).astype(float)
+    y = 2 * X[:, 0] + X[:, 1] - X[:, 2]
+    X[X == 1] = missing
+    X[rng.random(X.shape) < 0.05] = np.nan
+    model = xgboost.XGBRegressor(n_estimators=5, max_depth=3, missing=missing).fit(X, y)
+    background, X_explain = X[:50], X[50:70]
 
-    with pytest.raises(NotImplementedError, match="built with missing=0.0"):
-        shap.TreeExplainer(model, X)
+    def margin(data):
+        return model.get_booster().predict(xgboost.DMatrix(data, missing=missing), output_margin=True)
+
+    explainer = shap.TreeExplainer(model, background)
+    shap_values = explainer.shap_values(X_explain)
+    assert explainer.expected_value == pytest.approx(margin(background).mean(), abs=1e-5)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, margin(X_explain), atol=1e-5)
+
+    exact = shap.ExactExplainer(margin, shap.maskers.Independent(background))(X_explain[:3])
+    np.testing.assert_allclose(shap_values[:3], exact.values, atol=1e-5)
+
+    path_dependent = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent")
+    shap_values = path_dependent.shap_values(X_explain)
+    np.testing.assert_allclose(shap_values.sum(1) + path_dependent.expected_value, margin(X_explain), atol=1e-5)
+
+    explainer = shap.TreeExplainer(model)
+    interaction_values = explainer.shap_interaction_values(X_explain)
+    np.testing.assert_allclose(interaction_values.sum((1, 2)) + explainer.expected_value, margin(X_explain), atol=1e-5)
+
+
+def test_lightgbm_zero_as_missing():
+    """With zero_as_missing=True, LightGBM reads 0 as missing, like NaN, so shap must too."""
+    lightgbm = pytest.importorskip("lightgbm")
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(300, 3))
+    X[rng.random(X.shape) < 0.3] = 0.0
+    X[rng.random(X.shape) < 0.05] = np.nan
+    y = np.nan_to_num(X[:, 0]) + np.nan_to_num(X[:, 1]) ** 2 + 2 * (X[:, 2] == 0)
+    model = lightgbm.LGBMRegressor(n_estimators=10, max_depth=3, zero_as_missing=True, verbose=-1).fit(X, y)
+    background, X_explain = X[:50], X[50:70]
+
+    def margin(data):
+        return model.predict(data, raw_score=True)
+
+    explainer = shap.TreeExplainer(model, background)
+    shap_values = explainer.shap_values(X_explain)
+    assert explainer.expected_value == pytest.approx(margin(background).mean(), abs=1e-5)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, margin(X_explain), atol=1e-5)
+
+    exact = shap.ExactExplainer(margin, shap.maskers.Independent(background))(X_explain[:3])
+    np.testing.assert_allclose(shap_values[:3], exact.values, atol=1e-5)
+
+    path_dependent = shap.TreeExplainer(model, background, feature_perturbation="tree_path_dependent")
+    shap_values = path_dependent.shap_values(X_explain)
+    np.testing.assert_allclose(shap_values.sum(1) + path_dependent.expected_value, margin(X_explain), atol=1e-5)
+
+    # LightGBM reads every value within 1e-35 of 0 as 0
+    X_near_zero = np.tile(X_explain[:1], (6, 1))
+    X_near_zero[:, 2] = [1e-40, -1e-36, 1e-35, 1.1e-35, -1e-34, 1e-30]
+    shap_values = explainer.shap_values(X_near_zero)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, margin(X_near_zero), atol=1e-5)
 
 
 @pytest.mark.parametrize("model_class", [GradientBoostingRegressor, RandomForestRegressor])
@@ -3739,6 +3794,24 @@ def test_tree_limit_sets_expected_value_and_additivity(model_class, feature_pert
     shap_values = explainer.shap_values(X[:10], approximate=approximate)
     assert explainer.expected_value == pytest.approx(default_expected_value)
     np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X[:10]), atol=1e-6)
+
+
+def test_lightgbm_zero_as_missing_keeps_category_zero_and_the_float32_threshold():
+    """With zero_as_missing=True, category 0 stays a category, and LightGBM's zero threshold is 1e-35f."""
+    lightgbm = pytest.importorskip("lightgbm")
+    X = np.array(list(itertools.product(range(5), range(3))), dtype=float)
+    y = ((X[:, 0] == 0) | (X[:, 0] > 2)) & (X[:, 1] == 0)
+    model = lightgbm.LGBMClassifier(n_estimators=1, num_leaves=3, zero_as_missing=True, n_jobs=1, verbosity=-1)
+    model.fit(X.repeat(30, axis=0), y.repeat(30), categorical_feature=[1])
+
+    threshold = float(np.float32(1e-35))
+    X_explain = np.vstack([X, [[threshold, 0.0], [np.nextafter(threshold, np.inf), 0.0]]])
+    explanation = shap.TreeExplainer(model, X)(X_explain)
+    np.testing.assert_allclose(
+        explanation.values.sum(1) + explanation.base_values,
+        model.booster_.predict(X_explain, raw_score=True),
+        atol=1e-6,
+    )
 
 
 def test_many_categories_are_supported_via_lightgbm_native_implementation():
