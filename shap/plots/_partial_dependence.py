@@ -188,10 +188,9 @@ def partial_dependence(
                 f"`model_expected_value` must be a bool or numeric scalar, got {type(model_expected_value).__name__}."
             )
 
+        ax4 = None
         if expected_value is not None:
-            ymin, ymax = ax1.get_ylim()
             ax4 = ax2.twinx()
-            ax4.set_ylim(ymin, ymax)
             ax4.set_yticks([expected_value])
             ax4.set_yticklabels(["E[f(x)]"])
             ax4.spines["right"].set_visible(False)
@@ -225,6 +224,9 @@ def partial_dependence(
             plt.setp(stemlines, "linewidth", 2)
             plt.setp(markerline, "color", "black")
             plt.setp(markerline, "markersize", 4)
+
+        if ax4 is not None:
+            ax4.set_ylim(*ax1.get_ylim())
 
         if show:
             plt.show()

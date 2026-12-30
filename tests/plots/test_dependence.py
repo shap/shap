@@ -60,6 +60,7 @@ def test_partial_dependence_numeric_model_expected_value(expected_val):
         ax4 = fig.axes[-1]
         assert list(ax4.get_yticks()) == [pytest.approx(float(expected_val))]
         assert [lbl.get_text() for lbl in ax4.get_yticklabels()] == ["E[f(x)]"]
+        assert ax4.get_ylim() == pytest.approx(ax.get_ylim())
         assert np.allclose(ax.lines[-1].get_ydata(), float(expected_val))
     finally:
         plt.close(fig)
@@ -85,6 +86,7 @@ def test_partial_dependence_numeric_model_expected_value_overrides_shap_values()
     try:
         ax4 = fig.axes[-1]
         assert list(ax4.get_yticks()) == [pytest.approx(0.5)]
+        assert ax4.get_ylim() == pytest.approx(ax.get_ylim())
         dashed_lines = [line for line in ax.lines if line.get_linestyle() == "--"]
         assert len(dashed_lines) == 1
         assert np.allclose(dashed_lines[0].get_ydata(), 0.5)
@@ -92,7 +94,7 @@ def test_partial_dependence_numeric_model_expected_value_overrides_shap_values()
         plt.close(fig)
 
     # Default model_expected_value=False should still fall back to shap_values.base_values.
-    fig_default, _ = shap.partial_dependence_plot(
+    fig_default, ax_default = shap.partial_dependence_plot(
         0,
         lambda x: x[:, 0],
         X,
@@ -101,7 +103,9 @@ def test_partial_dependence_numeric_model_expected_value_overrides_shap_values()
         show=False,
     )
     try:
-        assert list(fig_default.axes[-1].get_yticks()) == [pytest.approx(10.0)]
+        ax4_default = fig_default.axes[-1]
+        assert list(ax4_default.get_yticks()) == [pytest.approx(10.0)]
+        assert ax4_default.get_ylim() == pytest.approx(ax_default.get_ylim())
     finally:
         plt.close(fig_default)
 
