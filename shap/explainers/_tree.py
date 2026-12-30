@@ -645,6 +645,10 @@ class TreeExplainer(Explainer):
                 phi = scipy.sparse.hstack(phi)
             if scipy.sparse.issparse(phi):
                 phi = phi.toarray()
+            if self.model.average_output:
+                booster = self.model.original_model
+                n_iterations = booster.num_trees() // booster.num_model_per_iteration()
+                phi = phi / (min(tree_limit, n_iterations) if tree_limit > 0 else n_iterations)
             if phi.shape[1] != X.shape[1] + 1:
                 try:
                     phi = phi.reshape(X.shape[0], phi.shape[1] // (X.shape[1] + 1), X.shape[1] + 1)
@@ -1100,6 +1104,7 @@ class TreeEnsemble:
     fully_defined_weighting: bool
     tree_limit: int | None
     num_stacked_models: int
+    average_output: bool
     cat_feature_indices: npt.NDArray[Any] | None
     original_model: Any
     children_left: npt.NDArray[np.int32]
@@ -1142,6 +1147,7 @@ class TreeEnsemble:
         )
         self.tree_limit = None  # used for limiting the number of trees we use by default (like from early stopping)
         self.num_stacked_models = 1  # If this is greater than 1 it means we have multiple stacked models with the same number of trees in each model (XGBoost multi-output style)
+        self.average_output = False  # True for a LightGBM random forest, which stores its trees unscaled
         self.cat_feature_indices = None  # If this is set it tells us which features are treated categorically
 
         # we use names like keras
@@ -1551,13 +1557,7 @@ class TreeEnsemble:
             self.model_type = "lightgbm"
             self.original_model = model
             self.num_stacked_models = self.original_model.num_model_per_iteration()
-            tree_info = self.original_model.dump_model()["tree_info"]
-            if _lightgbm_reads_zero_as_missing(tree_info):
-                self.missing_value = np.float32(0.0)
-            try:
-                self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
-            except Exception:
-                self.trees = None  # we get here because the cext can't handle categorical splits yet
+            self._set_lightgbm_trees(data, data_missing)
 
             self.objective = objective_name_map.get(model.params.get("objective", "regression"), None)
             self.tree_output = tree_output_name_map.get(model.params.get("objective", "regression"), None)
@@ -1581,13 +1581,7 @@ class TreeEnsemble:
             assert_import("lightgbm")
             self.model_type = "lightgbm"
             self.original_model = model.booster_
-            tree_info = self.original_model.dump_model()["tree_info"]
-            if _lightgbm_reads_zero_as_missing(tree_info):
-                self.missing_value = np.float32(0.0)
-            try:
-                self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
-            except Exception:
-                self.trees = None  # we get here because the cext can't handle categorical splits yet
+            self._set_lightgbm_trees(data, data_missing)
             self.objective = objective_name_map.get(model.objective, None)
             self.tree_output = tree_output_name_map.get(model.objective, None)
             if model.objective is None:
@@ -1597,13 +1591,7 @@ class TreeEnsemble:
             assert_import("lightgbm")
             self.model_type = "lightgbm"
             self.original_model = model.booster_
-            tree_info = self.original_model.dump_model()["tree_info"]
-            if _lightgbm_reads_zero_as_missing(tree_info):
-                self.missing_value = np.float32(0.0)
-            try:
-                self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
-            except Exception:
-                self.trees = None  # we get here because the cext can't handle categorical splits yet
+            self._set_lightgbm_trees(data, data_missing)
             # Note: for ranker, leaving tree_output and objective as None as they
             # are not implemented in native code yet
         elif safe_isinstance(model, "lightgbm.sklearn.LGBMClassifier"):
@@ -1612,13 +1600,7 @@ class TreeEnsemble:
             self.original_model = model.booster_
             # Two classes can mean one binary margin or two multiclass margins.
             self.num_stacked_models = self.original_model.num_model_per_iteration()
-            tree_info = self.original_model.dump_model()["tree_info"]
-            if _lightgbm_reads_zero_as_missing(tree_info):
-                self.missing_value = np.float32(0.0)
-            try:
-                self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
-            except Exception:
-                self.trees = None  # we get here because the cext can't handle categorical splits yet
+            self._set_lightgbm_trees(data, data_missing)
             self.objective = objective_name_map.get(model.objective, None)
             self.tree_output = tree_output_name_map.get(model.objective, None)
             if model.objective is None:
@@ -1787,6 +1769,22 @@ class TreeEnsemble:
                 self.base_offset = (np.ones(self.num_outputs) * self.base_offset).astype(self.internal_dtype)
             self.base_offset = self.base_offset.flatten()
             assert len(self.base_offset) == self.num_outputs
+
+    def _set_lightgbm_trees(
+        self,
+        data: npt.NDArray[Any] | None,
+        data_missing: npt.NDArray[np.bool_] | None,
+    ) -> None:
+        model_dump = self.original_model.dump_model()
+        tree_info = model_dump["tree_info"]
+        if _lightgbm_reads_zero_as_missing(tree_info):
+            self.missing_value = np.float32(0.0)
+        self.average_output = model_dump.get("average_output", False)
+        scaling = model_dump["num_tree_per_iteration"] / len(tree_info) if self.average_output else 1.0
+        try:
+            self.trees = [SingleTree(e, scaling=scaling, data=data, data_missing=data_missing) for e in tree_info]
+        except Exception:
+            self.trees = None  # we get here because the cext can't handle categorical splits yet
 
     def _set_xgboost_model_attributes(
         self,

@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import scipy.sparse
+import scipy.special
 import sklearn
 import sklearn.pipeline
 from sklearn.ensemble import (
@@ -498,6 +499,59 @@ def test_lightgbm_nonsklearn_api_regressor():
         )
 
     _common_lightgbm_nonsklearn_api(dataset=shap.datasets.adult(), params=params, validation=validation)
+
+
+def _fit_lightgbm_random_forest(n_classes=None):
+    lightgbm = pytest.importorskip("lightgbm")
+    rs = np.random.RandomState(0)
+    X = rs.normal(size=(300, 3))
+    y = X[:, 0] + 2 * X[:, 1] + 10
+    params = {
+        "boosting_type": "rf",
+        "n_estimators": 10,
+        "subsample": 0.7,
+        "subsample_freq": 1,
+        "random_state": 0,
+        "verbose": -1,
+    }
+    if n_classes is None:
+        return lightgbm.LGBMRegressor(**params).fit(X, y), X
+    labels = np.digitize(y, np.quantile(y, np.arange(1, n_classes) / n_classes))
+    return lightgbm.LGBMClassifier(**params).fit(X, labels), X
+
+
+@pytest.mark.parametrize("tree_limit", [None, 4])
+@pytest.mark.parametrize("n_classes", [None, 2, 3])
+def test_lightgbm_random_forest(n_classes, tree_limit):
+    """LightGBM averages the trees of a random forest. Regression test for GH #669."""
+    model, X = _fit_lightgbm_random_forest(n_classes)
+    explainer = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(X[:5], tree_limit=tree_limit)
+    total = shap_values.sum(1) + explainer.expected_value
+
+    if n_classes is None:
+        expected = model.predict(X[:5], num_iteration=tree_limit)
+    elif n_classes == 2:
+        expected = scipy.special.logit(model.predict_proba(X[:5], num_iteration=tree_limit)[:, 1])
+    else:
+        expected = model.predict_proba(X[:5], num_iteration=tree_limit)
+        total = scipy.special.softmax(total, axis=1)
+    np.testing.assert_allclose(total, expected, rtol=1e-5)
+
+
+def test_lightgbm_random_forest_with_background():
+    model, X = _fit_lightgbm_random_forest()
+    explainer = shap.TreeExplainer(model, X[:50])
+    np.testing.assert_allclose(explainer.expected_value, model.predict(X[:50]).mean(), rtol=1e-5)
+    shap_values = explainer.shap_values(X[:5])
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X[:5]), rtol=1e-5)
+
+    model, X = _fit_lightgbm_random_forest(n_classes=2)
+    explainer = shap.TreeExplainer(model, X[:50], model_output="probability")
+    shap_values = explainer.shap_values(X[:5])
+    np.testing.assert_allclose(
+        shap_values.sum(1) + explainer.expected_value, model.predict_proba(X[:5])[:, 1], rtol=1e-5
+    )
 
 
 @pytest.mark.parametrize("n_classes", [1, 2, 3])
