@@ -43,6 +43,7 @@ def test_tf_eager_call(random_seed):
     sv = e.shap_values(x.values)
     sv_call = e(x.values)
     np.testing.assert_array_almost_equal(sv, sv_call.values, decimal=8)
+    assert e.expected_value is not None
     assert np.abs(e.expected_value[0] + sv[0].sum(-1) - model(x.values)[:, 0]).max() < 1e-4
 
 
