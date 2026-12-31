@@ -219,7 +219,12 @@ class SamplingExplainer(KernelExplainer):
             X_masked[-(i + 1), :] = x
             X_masked[-(i + 1), inds[pos:]] = X[rind, inds[pos:]]
 
-        evals = f(X_masked)
+        evals = np.asarray(f(X_masked))
+        if not np.issubdtype(evals.dtype, np.inexact):
+            # Paired differences can overflow a narrow integer dtype (e.g.
+            # int8 predictions of 106 and -100 differ by 206), so widen
+            # before subtracting. The mean/variance below are float anyway.
+            evals = evals.astype(np.float64)
         evals_on = evals[:nsamples]
         evals_off = evals[nsamples:][::-1]
         d = evals_on - evals_off
