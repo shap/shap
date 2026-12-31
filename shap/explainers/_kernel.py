@@ -126,7 +126,18 @@ class KernelExplainer(Explainer):
             self.data_feature_names = feature_names
         elif isinstance(data, pd.DataFrame):
             self.data_feature_names = list(data.columns)
+        elif isinstance(data, pd.Series):
+            self.data_feature_names = list(data.index)
 
+        self._background_columns = None
+        if isinstance(data, pd.DataFrame):
+            if not data.columns.is_unique:
+                raise ValueError("Background data must have unique column names.")
+            self._background_columns = data.columns.copy()
+        elif isinstance(data, pd.Series):
+            if not data.index.is_unique:
+                raise ValueError("Background data must have unique feature names.")
+            self._background_columns = data.index.copy()
         # convert incoming inputs to standardized iml objects
         self.link = convert_to_link(link)
         self.keep_index = kwargs.get("keep_index", False)
@@ -197,7 +208,7 @@ class KernelExplainer(Explainer):
 
     def __call__(  # type: ignore[override]
         self,
-        X: npt.NDArray[Any] | pd.DataFrame | scipy.sparse.spmatrix,
+        X: npt.NDArray[Any] | pd.DataFrame | pd.Series | scipy.sparse.spmatrix,
         l1_reg: str | float | bool = "num_features(10)",
         silent: bool = False,
     ) -> Explanation:
@@ -205,12 +216,36 @@ class KernelExplainer(Explainer):
 
         if isinstance(X, pd.DataFrame):
             feature_names = list(X.columns)
+        elif isinstance(X, pd.Series):
+            feature_names = list(X.index)
         else:
             feature_names = getattr(self, "data_feature_names", None)  # type: ignore[assignment]
 
         v = self.shap_values(X, l1_reg=l1_reg, silent=silent)
         if isinstance(v, list):
             v = np.stack(v, axis=-1)  # put outputs at the end
+
+        X_data: Any = X.to_numpy() if isinstance(X, (pd.DataFrame, pd.Series)) else X
+        compute_time = time.time() - start_time
+
+        # For 1D single-instance inputs, construct via a 1-row batch and slice so Explanation
+        # keeps un-tiled base_values and output_dims consistent with 2D row indexing.
+        if len(X.shape) == 1:
+            base_values = (
+                np.tile(self.expected_value, (1, 1))
+                if hasattr(self.expected_value, "__len__")
+                else np.array([self.expected_value])
+            )
+            explanation = Explanation(
+                v[np.newaxis, ...],
+                base_values=base_values,
+                data=X_data[np.newaxis, ...],
+                feature_names=feature_names,
+                compute_time=compute_time,
+            )[0]
+            explanation.op_history = []
+            explanation.compute_time = compute_time
+            return explanation
 
         # the explanation object expects an expected value for each row
         if hasattr(self.expected_value, "__len__"):
@@ -221,9 +256,9 @@ class KernelExplainer(Explainer):
         return Explanation(
             v,
             base_values=ev_tiled,
-            data=X.to_numpy() if isinstance(X, pd.DataFrame) else X,
+            data=X_data,
             feature_names=feature_names,
-            compute_time=time.time() - start_time,
+            compute_time=compute_time,
         )
 
     def shap_values(
@@ -283,8 +318,47 @@ class KernelExplainer(Explainer):
                 Return type for models with multiple outputs and one input changed from list to np.ndarray.
 
         """
+        # Align by background labels, then restore the input order in the result.
+        input_order = None
+        columns = self._background_columns
+        if isinstance(X, pd.DataFrame):
+            if not X.columns.is_unique:
+                raise ValueError(
+                    "X must have unique column names. Please ensure that the input DataFrame has unique column names or use a numpy array."
+                )
+            if columns is not None:
+                if set(X.columns) != set(columns):
+                    missing = list(columns.difference(X.columns))
+                    unexpected = list(X.columns.difference(columns))
+                    raise ValueError(
+                        "X must have the same column names as the background data: "
+                        f"missing={missing}, unexpected={unexpected}"
+                    )
+                input_order = columns.get_indexer(X.columns)
+                X = X.loc[:, columns]
+        elif isinstance(X, pd.Series):
+            if not X.index.is_unique:
+                raise ValueError(
+                    "X must have unique feature names. Please ensure that the input Series has unique index labels or use a numpy array."
+                )
+            if columns is not None:
+                if set(X.index) != set(columns):
+                    missing = list(columns.difference(X.index))
+                    unexpected = list(X.index.difference(columns))
+                    raise ValueError(
+                        "X must have the same feature names as the background data: "
+                        f"missing={missing}, unexpected={unexpected}"
+                    )
+                input_order = columns.get_indexer(X.index)
+                X = X.loc[columns]
+
         # convert dataframes
+        index_value: Any
         if isinstance(X, pd.Series):
+            if self.keep_index:
+                index_value = [X.name]
+                index_name = getattr(self.data, "index_name", None)
+                column_name = list(X.index)
             X = X.values
         elif isinstance(X, pd.DataFrame):
             if self.keep_index:
@@ -304,14 +378,14 @@ class KernelExplainer(Explainer):
         if len(X.shape) == 1:
             data = X.reshape((1, X.shape[0]))
             if self.keep_index:
-                data = convert_to_instance_with_index(data, column_name, index_name, index_value)
+                data = convert_to_instance_with_index(data, column_name, index_value, index_name)
             explanation = self.explain(data, **kwargs)
 
             # vector-output
             s = explanation.shape
             out = np.zeros(s)
             out[:] = explanation
-            return out
+            return np.take(out, input_order, axis=0) if input_order is not None else out
 
         # explain the whole dataset
         elif len(X.shape) == 2:
@@ -332,14 +406,14 @@ class KernelExplainer(Explainer):
                     for j in range(s[1]):
                         outs[j][i] = explanations[i][:, j]
                 outs = np.stack(outs, axis=-1)  # type: ignore[assignment]
-                return outs  # type: ignore[return-value]
+                return np.take(outs, input_order, axis=1) if input_order is not None else outs  # type: ignore[return-value]
 
             # single-output
             else:
                 out = np.zeros((X.shape[0], s[0]))
                 for i in range(X.shape[0]):
                     out[i] = explanations[i]
-                return out
+                return np.take(out, input_order, axis=1) if input_order is not None else out
 
         else:
             emsg = "Instance must have 1 or 2 dimensions!"

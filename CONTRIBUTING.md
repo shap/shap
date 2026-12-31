@@ -70,10 +70,10 @@ Reports](https://matthewrocklin.com/minimal-bug-reports).
 ## Installing the latest version
 
 To get the very latest version of shap, you can pip-install the library directly
-from the `master` branch:
+from the `main` branch:
 
 ```bash
-pip install git+https://github.com/shap/shap.git@master
+pip install git+https://github.com/shap/shap.git@main
 ```
 
 This can be useful to test if a particular issue or bug has been fixed since the
@@ -131,12 +131,13 @@ The various dependency groups are defined in [pyproject.toml](pyproject.toml):
 - `plots`: includes matplotlib.
 - `docs`: dependencies for building the docs with Sphinx.
 
-To use the CUDA extension for ``GPUTreeExplainer``, set the ``SHAP_ENABLE_CUDA`` environment variable to `1` when installing:
+To develop ``GPUTreeExplainer`` (the CUDA extension, in `backends/shap-cuda`), install it alongside `shap` itself:
 
 ```bash
-SHAP_ENABLE_CUDA=1 pip install -e . --group test-core --group plots
-# or using uv
-SHAP_ENABLE_CUDA=1 uv sync --group test-core --group plots
+pip install -e . --group test-core --group plots
+pip install -e backends/shap-cuda --no-build-isolation
+# or using uv, which installs both automatically as workspace members
+uv sync --group test-core --group plots
 ```
 
 ### Code checks with precommit
@@ -235,7 +236,7 @@ Use a descriptive title, such as:
 Before marking your PR as "ready for review" (by removing the `Draft` status),
 please ensure:
 
-- Your feature branch is up-to-date with the master branch,
+- Your feature branch is up-to-date with the main branch,
 - All [pre-commit hooks](#code-checks-with-precommit) pass, and
 - Unit tests have been added (if your PR adds any new features or fixes a bug).
 
@@ -243,9 +244,9 @@ please ensure:
 
 This repository accepts PRs written by LLMs in any capacity. When filing a PR, please keep the following in mind:
  - Disclose your AI usage. A disclosure skill is available at [.claude/skills/ai-disclosure](.claude/skills/ai-disclosure) — not mandatory, but a good guideline for what we expect. Explain what the agent did, where it acted autonomously, where it assisted, and where it advised.
- - Make sure you understand each and every line in your PR as if you've written it yourself. Explain what you understood during working on the issue in the PR description and the rationale behind your changes.
+ - Make sure you understand each and every line in your PR as if you've written it yourself. Explain what you understood while working on the issue in the PR description and the rationale behind your changes.
  - This repository is maintained by humans, so write your PR documentation in a clean, minimal and human-oriented way without AI bloat.
- - Most of the work on a feature happens after the merge, so maintainers need to understand the code thoroughly. As someone filing the PR it is your responsibility to help them so maintainers can confidently own the code.
+ - Most of the work on a feature happens after the merge, so maintainers need to understand the code thoroughly. As someone filing the PR, it is your responsibility to help them so that maintainers can confidently own the code.
  - LLMs can reproduce copyrighted code. As a contributor, you are responsible for ensuring your submission does not violate copyright.
  - PRs can be closed if any of these points are not met.
  - This policy is experimental and can change any time.
@@ -255,7 +256,7 @@ This repository accepts PRs written by LLMs in any capacity. When filing a PR, p
 The documentation is hosted at
 [shap.readthedocs.io](https://shap.readthedocs.io/en/latest/). If you have
 modified the docstrings or notebooks, please also check that the changes are
-are rendered properly in the generated HTML files.
+rendered properly in the generated HTML files.
 
 ### Previewing changes on Pull Requests
 
