@@ -673,10 +673,11 @@ class _PyTorchGradient(Explainer):
                                 _ = self.model(*[endpoint[b : b + step] for endpoint in endpoints])
                                 target_input = self.layer.target_input  # type: ignore[union-attr]
                                 del self.layer.target_input  # type: ignore[union-attr]
-                                # this should always be a tuple, but just to be safe
-                                interim_inputs.append(
-                                    target_input if isinstance(target_input, tuple) else (target_input,)
-                                )
+                                if not isinstance(target_input, tuple):
+                                    # this should always be a tuple, but just to be safe
+                                    target_input = (target_input,)
+                                # copy, as the model may reuse the memory in the next call
+                                interim_inputs.append([i.clone() for i in target_input])
                             for a, inputs in enumerate(zip(*interim_inputs)):
                                 x_input, background_input = torch.cat(inputs)
                                 samples_delta[a][k] = (x_input - background_input).cpu().numpy()
