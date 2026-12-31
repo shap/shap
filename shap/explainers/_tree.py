@@ -165,7 +165,8 @@ def _raise_if_lightgbm_linear_trees(tree_info: list[dict[str, Any]]) -> None:
         if "leaf_const" in node:
             raise NotImplementedError(
                 "LightGBM models trained with linear_tree=True are not yet supported by TreeExplainer."
-                " You can use a model-agnostic explainer instead, e.g. shap.Explainer(model.predict, data)."
+                " Use shap.Explainer(model.predict_proba, data) to explain class probabilities with"
+                " LGBMClassifier, or shap.Explainer(model.predict, data) for other LightGBM models."
             )
 
 
