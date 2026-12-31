@@ -19,7 +19,7 @@ def basic_xgboost_scenario(max_samples=None, dataset=shap.datasets.adult, seed=4
     X = X.values
 
     # train an XGBoost model (but any other model type would also work)
-    # Specify some hyperparameters for consitency between xgboost v1.X and v2.X
+    # Specify some hyperparameters for consistency between xgboost v1.X and v2.X
     model = xgboost.XGBClassifier(tree_method="exact", base_score=0.5, seed=seed)
     model.fit(X, y)
 

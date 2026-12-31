@@ -9,7 +9,7 @@ def set_reproducible_mpl_rcparams() -> None:
     """Set some matplotlib rcParams to ensure consistency between versions.
 
     In matplotlib 3.10, the default value of "image.interpolation_stage" changed from "data" to "auto"
-    which can lead to slighly different results.
+    which can lead to slightly different results.
 
     Careful: the @pytest.mark.mpl_image_compare decorator will override rcParams,
     so this change must be done *after* the fixtures are called.

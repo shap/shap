@@ -245,7 +245,7 @@ def partition_delta_indexes(partition_tree: npt.NDArray[Any], all_masks: npt.NDA
     """Return an delta index encoded array of all the masks possible while following the given partition tree."""
     # convert the masks to delta index format
     mask = np.zeros(all_masks.shape[1], dtype=bool)
-    delta_inds = []
+    delta_inds: list[int | np.intp] = []
     for i in range(len(all_masks)):
         inds = np.where(mask ^ all_masks[i, :])[0]
 

@@ -99,7 +99,7 @@ shap.plots.force(shap_values[:500])
   <img width="811" src="./docs/artwork/california_dataset.png" />
 </p>
 
-To understand how a single feature effects the output of the model we can plot the SHAP value of that feature vs. the value of the feature for all the examples in a dataset. Since SHAP values represent a feature's responsibility for a change in the model output, the plot below represents the change in predicted house price as the latitude changes. Vertical dispersion at a single value of latitude represents interaction effects with other features. To help reveal these interactions we can color by another feature. If we pass the whole explanation tensor to the `color` argument the scatter plot will pick the best feature to color by. In this case it picks longitude.
+To understand how a single feature affects the model's output, we can plot the SHAP value of that feature against its value for all the examples in a dataset. Since SHAP values represent a feature's responsibility for a change in the model output, the plot below represents the change in predicted house price as the latitude changes. Vertical dispersion at a single value of latitude represents interaction effects with other features. To help reveal these interactions, we can color by another feature. If we pass the whole explanation tensor to the `color` argument, the scatter plot will pick the best feature to color by. In this case, it picks longitude.
 
 ```python
 # create a dependence scatter plot to show the effect of a single feature across the whole dataset
@@ -187,7 +187,7 @@ The plot above explains ten outputs (digits 0-9) for four different images. Red 
 
 ## Deep learning example with GradientExplainer (TensorFlow/Keras/PyTorch models)
 
-Expected gradients combines ideas from [Integrated Gradients](https://arxiv.org/abs/1703.01365), SHAP, and [SmoothGrad](https://arxiv.org/abs/1706.03825) into a single expected value equation. This allows an entire dataset to be used as the background distribution (as opposed to a single reference value) and allows local smoothing. If we approximate the model with a linear function between each background data sample and the current input to be explained, and we assume the input features are independent then expected gradients will compute approximate SHAP values. In the example below we have explained how the 7th intermediate layer of the VGG16 ImageNet model impacts the output probabilities.
+Expected gradients combine ideas from [Integrated Gradients](https://arxiv.org/abs/1703.01365), SHAP, and [SmoothGrad](https://arxiv.org/abs/1706.03825) into a single expected value equation. This allows an entire dataset to be used as the background distribution (as opposed to a single reference value) and allows local smoothing. If we approximate the model with a linear function between each background data sample and the current input to be explained, and assume the input features are independent, expected gradients will compute approximate SHAP values. In the example below, we explain how the 7th intermediate layer of the VGG16 ImageNet model impacts the output probabilities.
 
 ```python
 from keras.applications.vgg16 import VGG16
@@ -244,7 +244,7 @@ from sklearn.model_selection import train_test_split
 # print the JS visualization code to the notebook
 shap.initjs()
 
-# train a SVM classifier
+# train an SVM classifier
 X_train,X_test,Y_train,Y_test = train_test_split(*shap.datasets.iris(), test_size=0.2, random_state=0)
 svm = sklearn.svm.SVC(kernel='rbf', probability=True)
 svm.fit(X_train, Y_train)

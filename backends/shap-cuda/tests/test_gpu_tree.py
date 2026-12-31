@@ -7,6 +7,7 @@ import shap
 import sklearn
 from shap.explainers._tree import MAX_CATEGORY_CODE, SingleTree, TreeEnsemble
 from shap.utils import assert_import
+from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
 
 try:
     assert_import("cext_gpu")
@@ -400,3 +401,39 @@ def test_categorical_codes_above_52_raise():
     for interactions in [False, True]:
         with pytest.raises(NotImplementedError, match=f"above {MAX_CATEGORY_CODE}"):
             explainer(X, interactions=interactions)
+
+
+@pytest.mark.parametrize("model_class", [GradientBoostingRegressor, RandomForestRegressor])
+@pytest.mark.parametrize(
+    "feature_perturbation, use_background",
+    [("interventional", True), ("tree_path_dependent", True), ("tree_path_dependent", False)],
+)
+def test_gpu_tree_limit_sets_expected_value_and_additivity(model_class, feature_perturbation, use_background):
+    """The base value and the additivity check must use the same trees as the SHAP values (GH #5452)."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3))
+    y = X[:, 0] + X[:, 1] ** 2
+    model = model_class(n_estimators=20, max_depth=3, random_state=0).fit(X, y)
+    background = X[:50] if use_background else None
+    explainer = shap.GPUTreeExplainer(model, background, feature_perturbation=feature_perturbation)
+    cpu_explainer = shap.TreeExplainer(model, background, feature_perturbation=feature_perturbation)
+    default_expected_value = explainer.expected_value
+
+    shap_values = explainer.shap_values(X[:10], tree_limit=5)
+    np.testing.assert_allclose(
+        shap_values.sum(1) + explainer.expected_value, explainer.model.predict(X[:10], tree_limit=5), atol=1e-5
+    )
+    np.testing.assert_allclose(shap_values, cpu_explainer.shap_values(X[:10], tree_limit=5), atol=1e-5)
+    assert explainer.expected_value == pytest.approx(cpu_explainer.expected_value)
+
+    if feature_perturbation == "tree_path_dependent":
+        interaction_values = explainer.shap_interaction_values(X[:10], tree_limit=5)
+        np.testing.assert_allclose(
+            interaction_values.sum((1, 2)) + explainer.expected_value,
+            explainer.model.predict(X[:10], tree_limit=5),
+            atol=1e-5,
+        )
+
+    shap_values = explainer.shap_values(X[:10])
+    assert explainer.expected_value == pytest.approx(default_expected_value)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X[:10]), atol=1e-5)
