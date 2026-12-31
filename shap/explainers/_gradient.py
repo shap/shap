@@ -666,15 +666,20 @@ class _PyTorchGradient(Explainer):
                     if self.interim is True:
                         with torch.no_grad():
                             # the difference has to be taken at the input of the layer, not of the model
-                            _ = self.model(*endpoints)
-                            interim_inputs = self.layer.target_input  # type: ignore[union-attr]
-                            del self.layer.target_input  # type: ignore[union-attr]
-                            if isinstance(interim_inputs, tuple):
-                                # this should always be true, but just to be safe
-                                for a in range(len(interim_inputs)):
-                                    samples_delta[a][k] = (interim_inputs[a][0] - interim_inputs[a][1]).cpu().numpy()
-                            else:
-                                samples_delta[0][k] = (interim_inputs[0] - interim_inputs[1]).cpu().numpy()
+                            interim_inputs = []
+                            # one call for both endpoints, unless the model may only accept single rows
+                            step = min(self.batch_size, 2)
+                            for b in range(0, 2, step):
+                                _ = self.model(*[endpoint[b : b + step] for endpoint in endpoints])
+                                target_input = self.layer.target_input  # type: ignore[union-attr]
+                                del self.layer.target_input  # type: ignore[union-attr]
+                                # this should always be a tuple, but just to be safe
+                                interim_inputs.append(
+                                    target_input if isinstance(target_input, tuple) else (target_input,)
+                                )
+                            for a, inputs in enumerate(zip(*interim_inputs)):
+                                x_input, background_input = torch.cat(inputs)
+                                samples_delta[a][k] = (x_input - background_input).cpu().numpy()
 
                 # compute the gradients at all the sample points
                 find = model_output_ranks[j, i]
