@@ -1780,7 +1780,7 @@ class TreeEnsemble:
                     self.fully_defined_weighting = False
 
             self.num_nodes = np.array([len(t.values) for t in self.trees], dtype=np.int32)
-            self.max_depth = np.max([t.max_depth for t in self.trees])
+            self.max_depth = int(np.max([t.max_depth for t in self.trees]))
 
             # make sure the base offset is a 1D array
             if not hasattr(self.base_offset, "__len__") or len(self.base_offset) == 0:

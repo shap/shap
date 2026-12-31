@@ -1,5 +1,7 @@
 """Exercise array conversion and in-place writes at the native tree boundary."""
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -218,7 +220,7 @@ def test_array_like_labels(tree_args, kind):
     tree["node_sample_weight"] = tree_args["node_sample_weights"][0]
     model = {"trees": [tree], "objective": "squared_error", "tree_output": "raw_value"}
     explainer = shap.TreeExplainer(model, X, model_output="log_loss")
-    labels = y.tolist() if kind == "list" else pd.Series(y)
+    labels: Any = y.tolist() if kind == "list" else pd.Series(y)
     np.testing.assert_allclose(explainer.shap_values(X, labels), explainer.shap_values(X, y))
     np.testing.assert_allclose(
         explainer.model.predict(X, y=labels, output="logloss"),
