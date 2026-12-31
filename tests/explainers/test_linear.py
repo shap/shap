@@ -335,7 +335,7 @@ def test_correlation_dependent_collinear_features_with_large_variance(scale):
     np.random.seed(0)
     values = shap.LinearExplainer((coef / scale, 0), maskers.Impute(X * scale), nsamples=50).shap_values(X * scale)
 
-    np.testing.assert_allclose(values, expected, atol=1e-4)
+    np.testing.assert_allclose(values, expected, atol=1e-4, equal_nan=False)
 
 
 def test_correlation_dependent_indefinite_covariance():
