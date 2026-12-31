@@ -523,14 +523,16 @@ def decision(
             # Expand [0, 1] limits a little for a visual margin
             xlim = (-0.02, 1.02)
     elif create_xlim:
-        xmin = min((cumsum.min(), base_value))
-        xmax = max((cumsum.max(), base_value))
+        # use Python floats so that low-precision inputs (e.g. float16) cannot overflow
+        center = float(base_value)
+        xmin = min(float(cumsum.min()), center)
+        xmax = max(float(cumsum.max()), center)
         # create a symmetric axis around base_value
-        n, m = (base_value - xmin), (xmax - base_value)
+        n, m = (center - xmin), (xmax - center)
         if n > m:
-            xlim = (base_value - n, base_value + n)
+            xlim = (center - n, center + n)
         else:
-            xlim = (base_value - m, base_value + m)
+            xlim = (center - m, center + m)
         # Adjust xlim to include a little visual margin.
         e = (xlim[1] - xlim[0]) * 0.02
         xlim = (xlim[0] - e, xlim[1] + e)

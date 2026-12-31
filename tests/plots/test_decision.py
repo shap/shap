@@ -96,6 +96,14 @@ def test_decision_xlim_centered_on_base_value(sign):
     assert np.mean(result.xlim) == pytest.approx(base_value)
 
 
+def test_decision_xlim_does_not_overflow_with_low_precision():
+    """Large float16 values should still give finite axis limits."""
+    shap_values = np.array([[-40000.0]], dtype=np.float16)
+    result = shap.decision_plot(0.5, shap_values, show=False, return_objects=True)
+    plt.close()
+    assert np.isfinite(result.xlim).all()
+
+
 def test_multioutput_decision_raises(values_features):
     adult_rfc_shap_values, X = values_features
     with pytest.raises(ValueError, match="The base_values and shap_values args expect lists."):
