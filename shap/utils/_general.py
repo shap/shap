@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import os
 import re
 import sys
@@ -68,6 +69,39 @@ def convert_name(
             return nzinds[0]
     else:
         return ind
+
+
+def align_to_background(X: Any, columns: pd.Index | None) -> tuple[Any, Any]:
+    """Put a DataFrame, or a Series holding one row, in the column order of the background data.
+
+    Returns the reordered input and the positions that restore its own order. ``X`` and ``None`` are returned
+    unless both sides have the same column names in another order.
+    """
+    if columns is None or not isinstance(X, (pd.DataFrame, pd.Series)):
+        return X, None
+    labels = X.columns if isinstance(X, pd.DataFrame) else X.index
+    if labels.equals(columns) or not columns.is_unique or len(labels) != len(columns) or set(labels) != set(columns):
+        return X, None
+    aligned = X.loc[:, columns] if isinstance(X, pd.DataFrame) else X.loc[columns]
+    return aligned, columns.get_indexer(labels)
+
+
+def match_background_columns(method: Any, feature_axes: int = 1) -> Any:
+    """Run an explainer method in the background's column order and give the result back in X's order."""
+
+    @functools.wraps(method)
+    def wrapper(self: Any, X: Any, *args: Any, **kwargs: Any) -> Any:
+        columns = getattr(getattr(self, "masker", None), "background_columns", None)
+        X, input_order = align_to_background(X, columns)
+        out = method(self, X, *args, **kwargs)
+        if input_order is None:
+            return out
+        outputs = out if isinstance(out, list) else [out]
+        for axis in range(X.ndim - 1, X.ndim - 1 + feature_axes):
+            outputs = [np.take(o, input_order, axis=axis) for o in outputs]
+        return outputs if isinstance(out, list) else outputs[0]
+
+    return wrapper
 
 
 def potential_interactions(shap_values_column: Any, shap_values_matrix: Any) -> npt.NDArray[Any]:

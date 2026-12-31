@@ -46,7 +46,9 @@ class Tabular(Masker):
 
         """
         self.output_dataframe = False
+        self.background_columns = None
         if isinstance(data, pd.DataFrame):
+            self.background_columns = data.columns
             self.feature_names = data.columns
             self.data_dtypes = data.dtypes
             data = data.values
@@ -286,6 +288,7 @@ class Impute(Masker):  # we should inherit from Tabular once we add support for 
             The background dataset that is used for masking.
 
         """
+        self.background_columns = data.columns if isinstance(data, pd.DataFrame) else None
         if isinstance(data, dict) and "mean" in data:
             self.mean = data.get("mean", None)
             self.cov = data.get("cov", None)
