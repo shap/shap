@@ -291,3 +291,59 @@ def test_linear_explainer_warns_singular_covariance():
     assert len(user_warnings) == 1, (
         f"Expected a UserWarning about singular covariance matrix but got: {[str(x.message) for x in w]}"
     )
+
+
+def test_correlation_dependent_matches_definition():
+    """The values should be the average change in the conditional expectation when a feature is revealed."""
+    rs = np.random.RandomState(0)
+    M, nsamples = 5, 20
+    X = rs.normal(size=(200, M)) @ rs.normal(size=(M, M)) + rs.normal(size=M)
+    coef = rs.normal(size=M)
+    mean, cov = X.mean(0), np.cov(X, rowvar=False)
+
+    def conditional_expectation(x, S):
+        """E[coef @ X | X_S = x_S] for normally distributed features."""
+        imputed = mean + cov[:, S] @ np.linalg.solve(cov[np.ix_(S, S)], (x - mean)[S])
+        return coef @ imputed
+
+    # the explainer samples the feature orders from the global random state, so we can reproduce them
+    np.random.seed(0)
+    expected = np.zeros((3, M))
+    inds = np.arange(M)
+    for _ in range(nsamples):
+        np.random.shuffle(inds)
+        for row, x in enumerate(X[:3]):
+            outputs = [conditional_expectation(x, inds[:j]) for j in range(M + 1)]
+            expected[row, inds] += np.diff(outputs) / nsamples
+
+    np.random.seed(0)
+    explainer = shap.LinearExplainer((coef, 0), maskers.Impute(X), nsamples=nsamples)
+    np.testing.assert_allclose(explainer.shap_values(X[:3]), expected, atol=1e-10)
+
+
+@pytest.mark.parametrize("scale", [1e5, 1e8])
+def test_correlation_dependent_collinear_features_with_large_variance(scale):
+    """Changing the units of the features should not change the explanation, also with collinear features."""
+    rs = np.random.RandomState(0)
+    X = rs.normal(size=(300, 6))
+    X[:, 4] = X[:, 0] + X[:, 1]
+    X[:, 5] = X[:, 2] - X[:, 3]
+    coef = rs.normal(size=6)
+
+    np.random.seed(0)
+    expected = shap.LinearExplainer((coef, 0), maskers.Impute(X), nsamples=50).shap_values(X)
+    np.random.seed(0)
+    values = shap.LinearExplainer((coef / scale, 0), maskers.Impute(X * scale), nsamples=50).shap_values(X * scale)
+
+    np.testing.assert_allclose(values, expected, atol=1e-4)
+
+
+def test_correlation_dependent_indefinite_covariance():
+    """A covariance that is not positive semi-definite, e.g. from pairwise estimates, should still work."""
+    mean = np.zeros(3)
+    cov = np.array([[1.0, 0.9, -0.9], [0.9, 1.0, 0.9], [-0.9, 0.9, 1.0]])
+    coef = np.array([1.0, 2.0, 3.0])
+    X = np.array([[1.0, -1.0, 0.5]])
+
+    explainer = shap.LinearExplainer((coef, 0), maskers.Impute({"mean": mean, "cov": cov}), nsamples=50)
+    np.testing.assert_allclose(explainer.shap_values(X).sum(1), X @ coef)
