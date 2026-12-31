@@ -489,6 +489,32 @@ def test_pytorch_interim_layer_multiple_inputs(random_seed):
         np.testing.assert_allclose(value, exp, atol=1e-5)
 
 
+def test_pytorch_interim_layer_single_row_model(random_seed):
+    """With batch_size=1, a model that only accepts a single row can be explained."""
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    torch.manual_seed(random_seed)
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = nn.Linear(4, 1)
+
+        def forward(self, x):
+            return self.linear(x.reshape(1, 4))
+
+    model = Net()
+    background = torch.randn(1, 4)
+    x = torch.randn(2, 4)
+
+    expected = shap.GradientExplainer(model, background, batch_size=1).shap_values(x, nsamples=5, rseed=random_seed)
+    values = shap.GradientExplainer((model, model.linear), background, batch_size=1).shap_values(
+        x, nsamples=5, rseed=random_seed
+    )
+    np.testing.assert_allclose(values, expected, atol=1e-5)
+
+
 @pytest.mark.parametrize("input_type", ["numpy", "dataframe"])
 def test_tf_input(random_seed, input_type):
     """Test tabular (batch_size, features) pd.DataFrame and numpy input."""
