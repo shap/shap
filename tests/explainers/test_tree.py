@@ -455,6 +455,29 @@ def test_lightgbm_nan_interventional_additivity(train_nan):
     )
 
 
+@pytest.mark.parametrize("use_data", [True, False])
+@pytest.mark.parametrize("model_type", ["regressor", "classifier", "ranker", "booster"])
+def test_lightgbm_linear_tree_raises(model_type, use_data):
+    """The leaves of a linear tree are not constant, so reading one value per leaf gives wrong SHAP values."""
+    lightgbm = pytest.importorskip("lightgbm")
+
+    rs = np.random.RandomState(0)
+    X = rs.normal(size=(200, 3))
+    y = X[:, 0] + X[:, 1] * (X[:, 2] > 0)
+    params = {"n_estimators": 5, "linear_tree": True, "verbose": -1}
+    if model_type == "classifier":
+        model = lightgbm.LGBMClassifier(**params).fit(X, y > 0)
+    elif model_type == "ranker":
+        model = lightgbm.LGBMRanker(**params).fit(X, y > 0, group=[100, 100])
+    else:
+        model = lightgbm.LGBMRegressor(**params).fit(X, y)
+        if model_type == "booster":
+            model = model.booster_
+
+    with pytest.raises(NotImplementedError, match="linear_tree=True"):
+        shap.TreeExplainer(model, X[:20] if use_data else None)
+
+
 def _common_lightgbm_nonsklearn_api(dataset, params, validation):
     import lightgbm
     from sklearn.model_selection import train_test_split
