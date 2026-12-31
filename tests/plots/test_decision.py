@@ -20,6 +20,77 @@ def test_random_decision(random_seed):
     """Make sure the decision plot does not crash on random data."""
     rs = np.random.RandomState(random_seed)
     shap.decision_plot(0, rs.standard_normal(size=(20, 5)), rs.standard_normal(size=(20, 5)), show=False)
+    plt.close("all")
+
+
+def test_decision_ax_subplot():
+    """Passing a custom ax draws onto that exact subplot, returns it, and preserves figsize."""
+    rs = np.random.RandomState(0)
+    sv = rs.standard_normal(size=(10, 5))
+    feats = rs.standard_normal(size=(10, 5))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4))
+    size_before = tuple(fig.get_size_inches())
+
+    ret = shap.plots.decision(0.0, sv, feats, title="Custom", show=False, ax=ax1)
+
+    assert isinstance(ret, plt.Axes)
+    assert ret is ax1
+    assert tuple(fig.get_size_inches()) == size_before
+    assert ret.lines
+    assert ret.get_title() == "Custom"
+    assert not ax2.lines and not ax2.patches and not ax2.collections and not ax2.texts
+    plt.close("all")
+
+
+def test_decision_single_instance_ax_and_return_objects():
+    """Single-instance decision plot with features respects ax and return_objects."""
+    rs = np.random.RandomState(0)
+    sv = rs.standard_normal(size=(5,))
+    feats = rs.standard_normal(size=(5,))
+    names = [f"f{i}" for i in range(5)]
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 4))
+    size_before = tuple(fig.get_size_inches())
+
+    res = shap.plots.decision(0.0, sv, feats, feature_names=names, show=False, return_objects=True, ax=ax1)
+
+    assert isinstance(res, shap.plots._decision.DecisionPlotResult)
+    assert tuple(fig.get_size_inches()) == size_before
+    assert ax1.lines and ax1.texts
+    assert not ax2.lines and not ax2.texts
+    plt.close("all")
+
+
+def test_decision_default_ax_returns_axes():
+    """With ax=None and show=False, decision draws on the current axes and returns it."""
+    rs = np.random.RandomState(0)
+    fig = plt.figure()
+    ax = fig.gca()
+
+    ret = shap.plots.decision(0.0, rs.standard_normal(size=(10, 5)), show=False)
+
+    assert ret is ax
+    assert tuple(fig.get_size_inches()) == pytest.approx((8, 5 * 0.4 + 1.5))
+    plt.close("all")
+
+
+def test_multioutput_decision_ax_subplot(values_features):
+    """multioutput_decision forwards ax to decision and returns the passed axes."""
+    adult_rfc_shap_values, X = values_features
+    shap_values_list = [adult_rfc_shap_values.values[:, :, i] for i in range(adult_rfc_shap_values.shape[2])]
+    base_values_list = list(adult_rfc_shap_values.base_values[0, :])
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 5))
+    size_before = tuple(fig.get_size_inches())
+
+    ret = shap.multioutput_decision_plot(
+        base_values_list, shap_values_list, row_index=0, features=X, show=False, ax=ax1
+    )
+
+    assert isinstance(ret, plt.Axes)
+    assert ret is ax1
+    assert tuple(fig.get_size_inches()) == size_before
+    assert ret.lines
+    assert not ax2.lines
+    plt.close("all")
 
 
 @pytest.mark.mpl_image_compare

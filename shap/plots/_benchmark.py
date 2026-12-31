@@ -16,8 +16,29 @@ xlabel_names = {
 }
 
 
-def benchmark(benchmark, show=True):
-    """Plot a BenchmarkResult or list of such results."""
+def benchmark(benchmark, show=True, ax: plt.Axes | None = None):
+    """Plot a BenchmarkResult or list of such results.
+
+    Parameters
+    ----------
+    benchmark : BenchmarkResult or iterable of BenchmarkResult
+        A single benchmark result or an iterable of benchmark results to plot.
+
+    show : bool
+        Whether :external+mpl:func:`matplotlib.pyplot.show()` is called before returning.
+        Setting this to ``False`` allows the plot to be customized further after it
+        has been created.
+
+    ax : matplotlib Axes, optional
+        Axes object to draw the plot onto, otherwise uses the current Axes.
+
+    Returns
+    -------
+    ax : matplotlib Axes
+        Returns the :external+mpl:class:`~matplotlib.axes.Axes` object with the plot drawn onto it. Only
+        returned if ``show=False``.
+
+    """
     if hasattr(benchmark, "__iter__"):
         benchmark = list(benchmark)
 
@@ -36,6 +57,9 @@ def benchmark(benchmark, show=True):
         if metric_name is None:
             raise ValueError("The benchmark list must not be empty.")
 
+        if ax is None:
+            ax = plt.gca()
+
         methods = list({b.method for b in benchmark})
         methods.sort()
         method_color = {}
@@ -47,7 +71,7 @@ def benchmark(benchmark, show=True):
         if single_metric and has_curves:
             benchmark.sort(key=lambda b: -b.value_sign * b.value)
             for i, b in enumerate(benchmark):
-                plt.fill_between(
+                ax.fill_between(
                     b.curve_x,
                     b.curve_y - b.curve_y_std,
                     b.curve_y + b.curve_y_std,
@@ -56,7 +80,7 @@ def benchmark(benchmark, show=True):
                     linewidth=0,
                 )
             for i, b in enumerate(benchmark):
-                plt.plot(
+                ax.plot(
                     b.curve_x,
                     b.curve_y,
                     color=method_color[b.method],
@@ -64,17 +88,14 @@ def benchmark(benchmark, show=True):
                     label=b.method + f" ({b.value:0.3})",
                 )
                 # plt.fill_between(b.curve_x, b.curve_y - b.curve_y_std, b.curve_y + b.curve_y_std, color=method_color[b.method], alpha=0.2)
-                ax = plt.gca()
             ax.set_xlabel(xlabel_names[metric_name], fontsize=13)
             ax.set_ylabel("Model output", fontsize=13)
             ax.xaxis.set_ticks_position("bottom")
             ax.yaxis.set_ticks_position("left")
             ax.spines["right"].set_visible(False)
             ax.spines["top"].set_visible(False)
-            plt.title(metric_name.capitalize())
-            plt.legend(fontsize=11)
-            if show:
-                plt.show()
+            ax.set_title(metric_name.capitalize())
+            ax.legend(fontsize=11)
 
         elif single_metric:
             benchmark.sort(key=lambda b: -b.value_sign * b.value)
@@ -84,7 +105,7 @@ def benchmark(benchmark, show=True):
             bar_width = total_width
             # for i, b in enumerate(benchmark):
             #     ypos_offset = 0#- ((i - len(values) / 2) * bar_width + bar_width / 2)
-            plt.barh(
+            ax.barh(
                 np.arange(len(values)),
                 values,
                 bar_width,
@@ -98,7 +119,6 @@ def benchmark(benchmark, show=True):
             #     linewidth=2,
             #     label=b.method + f" ({b.value:0.3})"
             # )
-            ax = plt.gca()
             ax.set_yticks(np.arange(len(methods)))
             ax.set_yticklabels([b.method for b in benchmark], rotation=0, fontsize=11)
             ax.set_xlabel(xlabel_names[metric_name], fontsize=13)
@@ -107,11 +127,9 @@ def benchmark(benchmark, show=True):
             ax.yaxis.set_ticks_position("left")
             ax.spines["right"].set_visible(False)
             ax.spines["top"].set_visible(False)
-            plt.title(metric_name.capitalize())
+            ax.set_title(metric_name.capitalize())
             # plt.legend(fontsize=11)
-            plt.gca().invert_yaxis()
-            if show:
-                plt.show()
+            ax.invert_yaxis()
 
         # plot a multi-metric benchmark result
         else:
@@ -163,13 +181,13 @@ def benchmark(benchmark, show=True):
                         if b.method == method and b.metric == metric:
                             scores.append(norm_values[b.full_name])
                             metric_values.append(b.value)
-                plt.plot(xs, scores, color=method_color[method], label=method)
+                ax.plot(xs, scores, color=method_color[method], label=method)
 
                 for x, y, value in zip(xs, scores, metric_values):
                     if value is None:
                         continue
                     label = f"{value:.2f}"
-                    txt = plt.annotate(
+                    txt = ax.annotate(
                         label,  # this is the text
                         (x, y),  # these are the coordinates to position the label
                         textcoords="offset points",  # how to position the text
@@ -180,7 +198,6 @@ def benchmark(benchmark, show=True):
                     )
                     txt.set_path_effects([PathEffects.withStroke(linewidth=5, foreground="w")])
 
-            ax = plt.gca()
             ax.set_yticks([1 - i / (len(methods) - 1) for i in range(len(methods))])
             ax.set_yticklabels(methods, rotation=0, fontsize=11)
 
@@ -190,26 +207,26 @@ def benchmark(benchmark, show=True):
             ax.set_xticklabels([""] + [m.capitalize() for m in metrics], rotation=45, ha="left", fontsize=11)
 
             ax.xaxis.tick_top()
-            plt.grid(which="major", axis="x", linestyle="--")
+            ax.grid(which="major", axis="x", linestyle="--")
             ax.spines["top"].set_visible(False)
             ax.spines["bottom"].set_visible(False)
             ax.spines["right"].set_visible(False)
             ax.spines["left"].set_visible(False)
             ax.yaxis.set_ticks_position("none")
             ax.xaxis.set_ticks_position("none")
-            plt.xlim(xs[0], len(metrics))
+            ax.set_xlim(xs[0], len(metrics))
             # for l in ax.get_xticklabels():
             #     l.set_fontweight('bold')
             ax.get_xticklabels()[1].set_fontweight("bold")
             # plt.gca().invert_yaxis()
             # plt.ylabel("\nAll scores are relative")
             # ax.yaxis.set_label_position("right")
-            if show:
-                plt.show()
 
     # plot a single benchmark result
     else:
-        plt.fill_between(
+        if ax is None:
+            ax = plt.gca()
+        ax.fill_between(
             benchmark.curve_x,
             benchmark.curve_y - benchmark.curve_y_std,
             benchmark.curve_y + benchmark.curve_y_std,
@@ -217,20 +234,22 @@ def benchmark(benchmark, show=True):
             alpha=0.1,
             linewidth=0,
         )
-        plt.plot(
+        ax.plot(
             benchmark.curve_x,
             benchmark.curve_y,
             color=colors.blue_rgb,
             linewidth=2,
             label=benchmark.method + f" ({benchmark.value:0.3})",
         )
-        ax = plt.gca()
         ax.set_xlabel(xlabel_names[benchmark.metric], fontsize=13)
         ax.set_ylabel("Model output", fontsize=13)
         ax.xaxis.set_ticks_position("bottom")
         ax.yaxis.set_ticks_position("left")
         ax.spines["right"].set_visible(False)
         ax.spines["top"].set_visible(False)
-        plt.legend(fontsize=11)
-        if show:
-            plt.show()
+        ax.legend(fontsize=11)
+
+    if show:
+        plt.show()
+    else:
+        return ax
