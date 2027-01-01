@@ -1,7 +1,9 @@
 """This file contains tests for partition explainer."""
 
+import io
 import pickle
 
+import numpy as np
 from conftest import compare_numpy_outputs_against_baseline
 
 import shap
@@ -65,3 +67,23 @@ def test_serialization_custom_model_save(basic_translation_scenario):
     return common.test_serialization(
         shap.explainers.PartitionExplainer, model, tokenizer, data, model_saver=pickle.dump, model_loader=pickle.load
     )
+
+
+def test_serialization_keeps_link():
+    """The link is a keyword-only argument of PartitionExplainer."""
+    X = np.random.default_rng(0).normal(size=(20, 3))
+
+    def model(x):
+        return np.exp(x[:, 0] + 2 * x[:, 1])
+
+    explainer = shap.PartitionExplainer(model, shap.maskers.Partition(X), link=np.log, linearize_link=False)
+    file = io.BytesIO()
+    explainer.save(file)
+    file.seek(0)
+    loaded = shap.PartitionExplainer.load(file)
+    loaded.linearize_link = False  # not saved
+
+    assert loaded.link is np.log
+    expected, actual = explainer(X[:2]), loaded(X[:2])
+    np.testing.assert_allclose(actual.values, expected.values)
+    np.testing.assert_allclose(actual.base_values, expected.base_values)
