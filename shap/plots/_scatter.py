@@ -143,7 +143,7 @@ def scatter(
         _ = plt.subplots(1, len(inds), figsize=(min(6 * len(inds), 15), 5))
         for i in inds:
             ax = plt.subplot(1, len(inds), i + 1)
-            scatter(shap_values[:, i], color=color, show=False, ax=ax, ymin=ymin, ymax=ymax)
+            scatter(shap_values[:, i], color=color, cmap=cmap, show=False, ax=ax, ymin=ymin, ymax=ymax)
             if overlay is not None:
                 line_styles = ["solid", "dotted", "dashed"]
                 for j, name in enumerate(overlay):
@@ -292,12 +292,10 @@ def scatter(
         elif clow % 1 == 0 and chigh % 1 == 0 and chigh - clow < 10:
             categorical_interaction = True
 
-        # discritize colors for categorical features
         if categorical_interaction and clow != chigh:
             clow = np.nanmin(cv.astype(float))
             chigh = np.nanmax(cv.astype(float))
-            bounds = np.linspace(clow, chigh, min(int(chigh - clow + 2), cmap.N - 1))
-            color_norm = matplotlib.colors.BoundaryNorm(bounds, cmap.N - 1)
+            color_norm = _categorical_color_norm(cmap, clow, chigh)
 
     # optionally add jitter to feature values
     xv_no_jitter = xv.copy()
@@ -350,9 +348,7 @@ def scatter(
     if interaction_index != ind and interaction_index is not None:
         # draw the color bar
         if isinstance(cd[0], str):
-            tick_positions = np.array([cname_map[n] for n in cnames])
-            tick_positions *= 1 - 1 / len(cnames)
-            tick_positions += 0.5 * (chigh - clow) / (chigh - clow + 1)
+            tick_positions = _categorical_color_ticks(list(cname_map.values()), color_norm)
             cb = plt.colorbar(p, ticks=tick_positions, ax=ax, aspect=80)
             cb.set_ticklabels(cnames)
         else:
@@ -389,8 +385,7 @@ def scatter(
             c=cvals_imp[xv_nan],
             cmap=cmap,
             alpha=alpha,
-            vmin=clow,
-            vmax=chigh,
+            norm=color_norm if color_norm is not None else matplotlib.colors.Normalize(clow, chigh),
         )
         p.set_array(cvals[xv_nan])
     else:
@@ -426,6 +421,33 @@ def scatter(
             plt.show()
     else:
         return ax
+
+
+def _categorical_color_norm(cmap, clow: float, chigh: float) -> matplotlib.colors.BoundaryNorm:
+    """Map each category to a color, up to the number of available colors."""
+    n_colors = plt.get_cmap(cmap).N
+    # Distinct category codes can be less than one unit apart.
+    n_bins = min(max(int(chigh - clow) + 1, 2), n_colors)
+    bounds = np.linspace(clow, chigh, n_bins + 1)
+    # Keep the highest category inside the last bin, just like its colorbar swatch.
+    bounds[-1] = np.nextafter(chigh, np.inf)
+    return matplotlib.colors.BoundaryNorm(bounds, n_colors, clip=True)
+
+
+def _categorical_color_ticks(codes: list[float], norm: matplotlib.colors.BoundaryNorm | None) -> np.ndarray:
+    """Space labels within the same color bins as their points."""
+    ticks = np.array(codes, dtype=float)
+    if norm is None:
+        return ticks
+
+    edges = norm.boundaries
+    bins = np.searchsorted(edges[1:-1], ticks, side="right")
+    for i in np.unique(bins):
+        indices = np.flatnonzero(bins == i)
+        indices = indices[np.argsort(ticks[indices])]
+        lo, hi = edges[i : i + 2]
+        ticks[indices] = lo + (np.arange(len(indices)) + 0.5) * (hi - lo) / len(indices)
+    return ticks
 
 
 def _suggest_buffered_limits(ax_min: float | None, ax_max: float | None, values: np.ndarray) -> tuple[float, float]:
@@ -664,6 +686,7 @@ def dependence_legacy(
             feature_names=feature_names,
             interaction_index=(None if ind1 == ind2 else ind2),
             display_features=display_features,
+            cmap=cmap,
             ax=ax,
             show=False,
             xmin=xmin,
@@ -728,12 +751,10 @@ def dependence_legacy(
         elif clow % 1 == 0 and chigh % 1 == 0 and chigh - clow < 10:
             categorical_interaction = True
 
-        # discritize colors for categorical features
         if categorical_interaction and clow != chigh:
             clow = np.nanmin(cv.astype(float))
             chigh = np.nanmax(cv.astype(float))
-            bounds = np.linspace(clow, chigh, min(int(chigh - clow + 2), cmap.N - 1))
-            color_norm = matplotlib.colors.BoundaryNorm(bounds, cmap.N - 1)
+            color_norm = _categorical_color_norm(cmap, clow, chigh)
 
     # optionally add jitter to feature values
     if x_jitter > 0:
@@ -777,10 +798,7 @@ def dependence_legacy(
     if interaction_index != ind and interaction_index is not None:
         # draw the color bar
         if isinstance(cd[0], str):
-            tick_positions = [cname_map[n] for n in cnames]
-            if len(tick_positions) == 2:
-                tick_positions[0] -= 0.25
-                tick_positions[1] += 0.25
+            tick_positions = _categorical_color_ticks(list(cname_map.values()), color_norm)
             cb = plt.colorbar(p, ticks=tick_positions, ax=ax, aspect=80)
             cb.set_ticklabels(cnames)
         else:
@@ -821,8 +839,7 @@ def dependence_legacy(
             c=cvals_imp[xv_nan],
             cmap=cmap,
             alpha=alpha,
-            vmin=clow,
-            vmax=chigh,
+            norm=color_norm if color_norm is not None else matplotlib.colors.Normalize(clow, chigh),
         )
         p.set_array(cvals[xv_nan])
     else:
