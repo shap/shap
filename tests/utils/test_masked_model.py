@@ -3,7 +3,7 @@ import pytest
 from shap._cutils import _init_masks  # type: ignore[attr-defined]
 
 from shap.links import identity, logit
-from shap.utils._masked_model import _build_fixed_output
+from shap.utils._masked_model import _build_fixed_output, link_reweighting
 
 
 def test_init_masks():
@@ -58,10 +58,10 @@ def test_empty_first_batch_wraparound_carry():
 
     The one intentional divergence: with an unweighted non-identity link the
     carried value now passes through the trailing vectorized link application,
-    so logit turns the carried 0.0 into ``logit(0) = -inf`` where numba left
-    the raw 0.0. Both are garbage (the batch never produced an output); this
-    pins the flavor of garbage so a change is deliberate. Unreachable from
-    MaskedModel, whose first mask always evaluates every row.
+    so logit turns the carried 0.0 into the clipped ``logit(0)`` where numba
+    left the raw 0.0. Both are garbage (the batch never produced an output);
+    this pins the flavor of garbage so a change is deliberate. Unreachable
+    from MaskedModel, whose first mask always evaluates every row.
     """
     batch_positions = np.array([0, 0, 2], dtype=np.int64)
     varying_rows = np.array([[False, False], [True, True]])
@@ -78,11 +78,8 @@ def test_empty_first_batch_wraparound_carry():
 
     averaged_outs = np.zeros(2)
     last_outs = np.zeros(2)
-    with np.errstate(divide="ignore"):
-        _build_fixed_output(
-            averaged_outs, last_outs, outputs, batch_positions, varying_rows, num_varying_rows, logit, None
-        )
-    assert averaged_outs[0] == -np.inf  # numba left the raw 0.0 here
+    _build_fixed_output(averaged_outs, last_outs, outputs, batch_positions, varying_rows, num_varying_rows, logit, None)
+    assert averaged_outs[0] == logit(0.0)  # numba left the raw 0.0 here
     assert np.isfinite(averaged_outs[1])
 
 
@@ -135,3 +132,23 @@ def test_build_fixed_output_matches_numpy(output_count, dtype, weighted):
     )
 
     np.testing.assert_allclose(averaged_outs, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_link_reweighting_clipping_plateau():
+    """Background predictions on logit's clipping plateau must not give NaN weights.
+
+    With every prediction below the 1e-10 clip bound, link(p) equals
+    link(mean(p)) for all rows, so the reweighting ratio is x/0. The
+    weights must stay finite and keep mean(weights * link(p)) equal to
+    link(mean(p)) (the additivity the linearization exists to preserve).
+    """
+    p = np.array([1e-12, 2e-12])
+    with np.errstate(all="raise"):
+        weights = link_reweighting(p, logit)
+    assert np.all(np.isfinite(weights))
+    assert np.mean(weights * logit(p)) == pytest.approx(logit(np.mean(p)))
+
+    # control: ordinary background predictions remain finite too
+    p = np.array([0.1, 0.2])
+    weights = link_reweighting(p, logit)
+    assert np.all(np.isfinite(weights))

@@ -457,6 +457,17 @@ def link_reweighting(p, link):
     link_gradient = (link(expected_value + epsilon) - link(expected_value)) / epsilon
     linearized_link = link_gradient * (p - expected_value) + link(expected_value)
 
-    weights = (linearized_link - link(expected_value)) / (link(p) - link(expected_value))
+    # Where link(p) == link(expected_value) -- e.g. every background
+    # prediction sits on the flat clipping plateau of a clipped link such
+    # as logit below 1e-10 -- the ratio is 0/0 or x/0. Those rows already
+    # contribute exactly link(expected_value), so a neutral weight of 1
+    # keeps mean(weights * link(p)) == link(mean(p)) without NaN weights.
+    denominator = link(p) - link(expected_value)
+    weights = np.divide(
+        linearized_link - link(expected_value),
+        denominator,
+        out=np.ones_like(denominator, dtype=np.float64),
+        where=denominator != 0,
+    )
     weights *= weights.shape[0] / np.sum(weights, axis=0)
     return weights
