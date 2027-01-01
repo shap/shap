@@ -126,7 +126,11 @@ def convert_to_model(val, keep_index=False):
         if f_self and hasattr(f_self, "feature_names_in_"):
             # Make a copy so that the feature names are not removed from the original model
             out = copy.deepcopy(out)
-            out.f.__self__.feature_names_in_ = None
+            try:
+                out.f.__self__.feature_names_in_ = None
+            except AttributeError:
+                # read-only on Pipeline, XGBoost and LightGBM models: keep the names, sklearn only warns
+                pass
 
     return out
 
