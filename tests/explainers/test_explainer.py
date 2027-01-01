@@ -95,3 +95,15 @@ def test_explainer_xgboost():
     # check the properties of Explanation object
     assert explanation.values.shape == (*X.shape,)  # type: ignore[union-attr]
     assert explanation.base_values.shape == (len(X),)  # type: ignore[union-attr]
+
+
+def test_additive_explainer_with_mean_cov_dict_masker():
+    """AdditiveExplainer should use the wrapped masker's shape for dict backgrounds."""
+    import numpy as np
+
+    background = {"mean": np.array([1.0, 2.0]), "cov": np.eye(2)}
+    explainer = shap.AdditiveExplainer(lambda x: x.sum(axis=1), background)
+    explanation = explainer(np.array([[3.0, 5.0]]))
+
+    np.testing.assert_allclose(explanation.values, [[2.0, 3.0]])
+    np.testing.assert_allclose(explanation.base_values, [3.0])
