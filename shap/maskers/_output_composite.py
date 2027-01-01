@@ -52,6 +52,10 @@ class OutputComposite(Masker):
         # wrap masked input
         if not isinstance(masked_X, tuple):
             masked_X = (masked_X,)
+        # Generated outputs are per-mask, even when their length matches the background.
+        self._row_aligned_outputs = getattr(
+            self.masker, "_row_aligned_outputs", (True,) + (False,) * (len(masked_X) - 1)
+        ) + (False,) * len(y)
         return masked_X + y
 
     def save(self, out_file):

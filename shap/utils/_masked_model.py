@@ -72,6 +72,8 @@ class MaskedModel:
             return self._full_masking_call(masks, batch_size=batch_size)
 
     def _full_masking_call(self, masks, zero_index=None, batch_size=None):
+        from ..maskers import FixedComposite, OutputComposite
+
         if batch_size is None:
             batch_size = len(masks)
         do_delta_masking = getattr(self.masker, "reset_delta_masking", None) is not None
@@ -128,13 +130,18 @@ class MaskedModel:
                 # subset the masked input to only the rows that vary
                 if num_varying_rows[batch_ind + i] != num_mask_samples[i]:
                     if len(self.args) == 1:
-                        # _ = masked_inputs[varying_rows[-1]]
-                        # _ = masked_inputs[varying_rows[-1]]
-                        # _ = masked_inputs[varying_rows[-1]]
-                        masked_inputs_subset = masked_inputs[0][varying_rows[-1]]
+                        if isinstance(self.masker, (FixedComposite, OutputComposite)):
+                            # Wrapper metadata distinguishes repeated originals from
+                            # per-mask outputs, including nested wrapper compositions.
+                            masked_inputs = tuple(
+                                v[varying_rows[-1]] if aligned else v
+                                for v, aligned in zip(masked_inputs, self.masker._row_aligned_outputs, strict=True)
+                            )
+                        else:
+                            masked_inputs = (masked_inputs[0][varying_rows[-1]],) + masked_inputs[1:]
                     else:
                         masked_inputs_subset = [v[varying_rows[-1]] for v in zip(*masked_inputs[0])]
-                    masked_inputs = (masked_inputs_subset,) + masked_inputs[1:]
+                        masked_inputs = (masked_inputs_subset,) + masked_inputs[1:]
 
                 # define no. of list based on output of masked_inputs
                 if len(all_masked_inputs) != len(masked_inputs):
