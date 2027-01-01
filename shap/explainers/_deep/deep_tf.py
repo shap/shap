@@ -336,7 +336,7 @@ class TFDeep(Explainer):
             else:
                 model_output = self.model(X)
 
-            _check_additivity(self, model_output, output_phis)
+            _check_additivity(self, model_output, output_phis, model_output_ranks)
 
         if isinstance(output_phis, list):
             # in this case we have multiple inputs and potentially multiple outputs

@@ -223,7 +223,7 @@ class PyTorchDeep(Explainer):
                 with torch.no_grad():
                     model_output_values = self.model(*X)
 
-            _check_additivity(self, model_output_values.cpu(), output_phis)
+            _check_additivity(self, model_output_values.cpu(), output_phis, model_output_ranks.cpu().numpy())
 
         if isinstance(output_phis, list):
             # in this case we have multiple inputs and potentially multiple outputs
