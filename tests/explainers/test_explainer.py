@@ -1,9 +1,11 @@
 """Tests for Explainer class."""
 
+import numpy as np
 import pytest
 import sklearn
 
 import shap
+from shap.utils._exceptions import InvalidAlgorithmError, InvalidMaskerError
 
 
 def test_explainer_to_permutationexplainer():
@@ -24,6 +26,66 @@ def test_explainer_to_permutationexplainer():
     ):
         explainer = shap.Explainer(lr.predict_proba)
         _ = explainer(X_test)
+
+
+def _fit_adult_model():
+    X, y = shap.datasets.adult()
+    model = sklearn.linear_model.LogisticRegression(solver="liblinear", random_state=0)
+    model.fit(X, y)
+    return model, X.iloc[:20]
+
+
+@pytest.mark.parametrize("link_name", ["identity", "logit"])
+@pytest.mark.parametrize("wrap", [False, True], ids=["dataframe", "masker"])
+def test_explainer_algorithm_kernel(link_name, wrap):
+    """``algorithm='kernel'`` gives the same values as using KernelExplainer directly.
+
+    GH #3996.
+    """
+    model, background = _fit_adult_model()
+    masker = shap.maskers.Independent(background) if wrap else background
+
+    explainer = shap.Explainer(
+        model.predict_proba,
+        masker,
+        algorithm="kernel",
+        link=getattr(shap.links, link_name),
+        output_names=["no", "yes"],
+    )
+    assert isinstance(explainer, shap.KernelExplainer)
+
+    np.random.seed(0)
+    explanation = explainer(background.iloc[:2])
+    np.random.seed(0)
+    expected = shap.KernelExplainer(model.predict_proba, background, link=link_name)(background.iloc[:2])
+
+    np.testing.assert_allclose(explanation.values, expected.values)
+    np.testing.assert_allclose(explanation.base_values, expected.base_values)
+    assert explanation.feature_names == list(background.columns)
+    assert explanation.output_names == ["no", "yes"]
+
+
+@pytest.mark.parametrize(
+    "kwargs, error",
+    [
+        ({"masker": None}, InvalidMaskerError),
+        ({"link": np.exp}, TypeError),
+    ],
+)
+def test_explainer_algorithm_kernel_rejects_unsupported_input(kwargs, error):
+    model, background = _fit_adult_model()
+    kwargs = {"masker": background, **kwargs}
+
+    with pytest.raises(error, match="algorithm='kernel'"):
+        shap.Explainer(model.predict_proba, algorithm="kernel", **kwargs)
+
+
+def test_explainer_rejects_unknown_algorithm():
+    """Unknown algorithm strings should raise InvalidAlgorithmError."""
+    model, background = _fit_adult_model()
+
+    with pytest.raises(InvalidAlgorithmError, match="Unknown algorithm"):
+        shap.Explainer(model.predict_proba, background, algorithm="not-a-real-algorithm")  # type: ignore[arg-type]
 
 
 def test_wrapping_for_text_to_text_teacher_forcing_model():
