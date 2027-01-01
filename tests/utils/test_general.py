@@ -113,6 +113,21 @@ def test_format_value_trailing_zeros():
     assert result == "1.5"
 
 
+def test_format_value_keeps_zeros_that_are_not_after_a_decimal_point():
+    """Integers and text keep their trailing zeros; only decimal fractions lose them."""
+    fv = shap.utils._general.format_value
+    assert fv(100, "%d") == "100"
+    assert fv(-20, "%d") == "\u2212" + "20"
+    assert fv(100, "%g") == "100"
+    assert fv(10, "%.0f") == "10"
+    assert fv(100.0, "%0.03f") == "100"
+    assert fv(2.5, "%+0.02f") == "+2.5"
+    assert fv("300", "%0.03f") == "300"
+    assert fv("Grade 10", "%0.03f") == "Grade 10"
+    assert fv("2.50", "%0.03f") == "2.5"
+    assert fv(1.5, "%8.3f") == "   1.5"
+
+
 def test_format_value_string_input():
     """Tests that format_value() handles string inputs correctly."""
     # Test with non-empty string

@@ -108,7 +108,7 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
-def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any) -> None:
+def _categorical_input_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
     if np.any(model.thresholds[categorical] >= 2**MAX_CATEGORY_CODE):
@@ -130,15 +130,26 @@ def _categorical_or_custom_missing_value_unsupported(model: TreeEnsemble, X: Any
             " supported by shap's own algorithms. You can pass the category codes instead, or use"
             ' TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
         )
-    # A model built with missing=0 makes XGBoost read a 0 as "no value". It then follows the split's
-    # missing branch, while shap's own algorithms would read the 0 as an ordinary value, or as category 0.
-    missing = getattr(model, "_xgb_dmatrix_props", {}).get("missing")
-    if missing is not None and not np.isnan(missing):
-        raise NotImplementedError(
-            f"This XGBoost model was built with missing={missing}, so XGBoost reads {missing} as 'no value', while"
-            " shap's own algorithms would read it as an ordinary value. This is not yet supported. You can still"
-            ' use TreeExplainer with feature_perturbation="tree_path_dependent" and no background data.'
-        )
+
+
+def _lightgbm_reads_zero_as_missing(tree_info: list[dict[str, Any]]) -> bool:
+    """Return whether the splits of a LightGBM model read 0 as missing, as with ``zero_as_missing=True``."""
+    for tree in tree_info:
+        nodes = [tree["tree_structure"]]
+        while nodes:
+            node = nodes.pop()
+            if "split_index" in node:
+                # a categorical split never reads 0 as missing, so only the numeric splits tell
+                if node["decision_type"] == "<=":
+                    if node["missing_type"] == "Zero":
+                        return True
+                    if node["missing_type"] == "NaN":
+                        break  # this tree was not trained with zero_as_missing
+                    # with zero_as_missing, a "None" split (e.g. of a 0/1 column) is always at +-1e-35
+                    if node["missing_type"] == "None" and abs(node["threshold"]) > 1.1e-35:
+                        break
+                nodes += [node["left_child"], node["right_child"]]
+    return False
 
 
 class TreeExplainer(Explainer):
@@ -319,7 +330,7 @@ class TreeExplainer(Explainer):
 
         _safe_check_tree_instance_experimental(model)
 
-        self.data_missing = None if self.data is None else pd.isna(self.data)
+        self.data_missing = None
         self.enable_experimental = enable_experimental
         self.feature_perturbation = feature_perturbation
         self.expected_value = None
@@ -330,10 +341,10 @@ class TreeExplainer(Explainer):
             # without round-tripping through an external model object.
             self.model = model
         else:
-            self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
+            self.model = TreeEnsemble(model, model_output=model_output)
         self.model_output = model_output
         if self.data is not None and self.model.trees is not None:
-            _categorical_or_custom_missing_value_unsupported(self.model, masker)
+            _categorical_input_unsupported(self.model, masker)
         # self.model_output = self.model.model_output # this allows the TreeEnsemble to translate model outputs types by how it loads the model
 
         # check for unsupported combinations of feature_perturbation and model_outputs
@@ -360,12 +371,10 @@ class TreeExplainer(Explainer):
 
             _check_xgboost_version(xgboost.__version__)
 
-        # compute the expected value if we have a parsed tree for the cext
-        if self.model.model_output == "log_loss":
-            self.expected_value = self.__dynamic_expected_value
-        elif data is not None:
+        # preprocess the background data in the same way as the data to explain
+        if self.data is not None:
             try:
-                self.expected_value = self.model.predict(self.data).mean(0)  # type: ignore[union-attr]
+                self.data = self.model.preprocess_data(self.data)
             except ValueError:
                 raise ExplainerError(
                     "TreeExplainer could not evaluate the model on the background data, which usually means that it"
@@ -373,23 +382,52 @@ class TreeExplainer(Explainer):
                     " its category codes. Otherwise use"
                     ' shap.TreeExplainer(model, feature_perturbation="tree_path_dependent") with no background data.'
                 )
-            if hasattr(self.expected_value, "__len__") and len(self.expected_value) == 1:
-                self.expected_value = self.expected_value[0]
-        elif hasattr(self.model, "node_sample_weight"):
-            self.expected_value = self.model.values[:, 0].sum(0)
-            if self.expected_value.size == 1:
-                self.expected_value = self.expected_value[0]
-            self.expected_value += self.model.base_offset
-            if self.model.model_output != "raw":
-                self.expected_value = None  # we don't handle transforms in this case right now...
+            self.data_missing = np.isnan(self.data, dtype=bool)
+            if feature_perturbation == "tree_path_dependent" and not isinstance(model, TreeEnsemble):
+                # build the ensemble again, so that the node weights are computed from the preprocessed background
+                self.model = TreeEnsemble(model, self.data, self.data_missing, model_output)
+
+        self.expected_value = self._expected_value_of_trees(None)
+        # the expected value of the default trees, restored when a call with a tree_limit is followed by one without
+        self.full_tree_expected_value = self.expected_value
+
+    def _expected_value_of_trees(self, tree_limit: int | None) -> Any:
+        """Compute the expected value of the trees that ``tree_limit`` selects (the default trees for ``None``)."""
+        if self.model.model_output == "log_loss":
+            return self.__dynamic_expected_value
+
+        expected_value: Any = None
+        if self.data is not None:
+            expected_value = self.model.predict(self.data, tree_limit=tree_limit).mean(0)  # type: ignore[union-attr]
+            if hasattr(expected_value, "__len__") and len(expected_value) == 1:
+                expected_value = expected_value[0]
+        elif hasattr(self.model, "node_sample_weight") and self.model.model_output == "raw":
+            # we don't handle transforms in this case right now...
+            expected_value = self.model.values[: self._number_of_trees(tree_limit), 0].sum(0)
+            if expected_value.size == 1:
+                expected_value = expected_value[0]
+            expected_value += self.model.base_offset
 
         # if our output format requires binary classification to be represented as two outputs then we do that here
-        if self.model.model_output == "probability_doubled" and self.expected_value is not None:
-            self.expected_value = [1 - self.expected_value, self.expected_value]
+        if self.model.model_output == "probability_doubled" and expected_value is not None:
+            expected_value = [1 - expected_value, expected_value]
+        return expected_value
 
     def __dynamic_expected_value(self, y: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """This computes the expected value conditioned on the given label value."""
         return self.model.predict(self.data, np.ones(self.data.shape[0]) * y).mean(0)  # type: ignore[union-attr]
+
+    def _update_expected_value_for_tree_limit(self, tree_limit: int) -> None:
+        """Set ``expected_value`` to the expected value of the trees that ``tree_limit`` selects."""
+        if self.model.model_output == "log_loss":
+            return
+        if tree_limit == self._number_of_trees(None):
+            if not hasattr(self, "full_tree_expected_value"):
+                # explainers saved before this attribute existed skip __init__ when they are loaded
+                self.full_tree_expected_value = self._expected_value_of_trees(None)
+            self.expected_value = self.full_tree_expected_value
+        else:
+            self.expected_value = self._expected_value_of_trees(tree_limit)
 
     def __call__(  # type: ignore
         self,
@@ -497,7 +535,7 @@ class TreeExplainer(Explainer):
 
     def _validate_inputs(
         self,
-        X: npt.NDArray[Any] | pd.Series | pd.DataFrame | scipy.sparse.sparray | scipy.sparse.spmatrix,
+        X: npt.NDArray[Any],
         y: npt.NDArray[Any] | pd.Series | None,
         tree_limit: int | None,
         check_additivity: bool,
@@ -509,25 +547,12 @@ class TreeExplainer(Explainer):
         int,
         bool,
     ]:
-        # see if we have a default tree_limit in place.
-        if tree_limit is None:
-            tree_limit = -1 if self.model.tree_limit is None else self.model.tree_limit
-
-        if tree_limit < 0 or tree_limit > self.model.values.shape[0]:
-            tree_limit = self.model.values.shape[0]
-        # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
-        if isinstance(X, (pd.Series, pd.DataFrame)):
-            X = X.to_numpy(dtype=self.model.input_dtype, na_value=np.nan)
-
-        if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
-            X = X.toarray()
+        tree_limit = self._number_of_trees(tree_limit)
 
         flat_output = False
         if len(X.shape) == 1:
             flat_output = True
             X = X.reshape(1, X.shape[0])
-        if X.dtype != self.model.input_dtype:
-            X = X.astype(self.model.input_dtype)
         X_missing = np.isnan(X, dtype=bool)
         if y is not None:
             y = np.asarray(y)
@@ -571,13 +596,20 @@ class TreeExplainer(Explainer):
 
         return X, y, X_missing, flat_output, tree_limit, check_additivity  # type: ignore[return-value]
 
+    def _number_of_trees(self, tree_limit: int | None) -> int:
+        """Return the number of trees that shap's own algorithms use for the given ``tree_limit``."""
+        if tree_limit is None:
+            tree_limit = -1 if self.model.tree_limit is None else self.model.tree_limit
+        if tree_limit < 0 or tree_limit > self.model.values.shape[0]:
+            tree_limit = self.model.values.shape[0]
+        return tree_limit
+
     def _short_circuit_tree_path_dependent_to_external_shap_calculation(
         self,
         X: Any,
         tree_limit: int,
         approximate: bool,
         check_additivity: bool,
-        from_call: bool,
     ) -> npt.NDArray[Any] | None:
         # shortcut using the C++ version of Tree SHAP in XGBoost, LightGBM, and CatBoost
         model_output_vals = None
@@ -608,15 +640,11 @@ class TreeExplainer(Explainer):
         elif self.model.model_type == "lightgbm":
             assert not approximate, "approximate=True is not supported for LightGBM models!"
             phi = self.model.original_model.predict(X, num_iteration=tree_limit, pred_contrib=True)
-            # Note: the data must be joined on the last axis
-            if (
-                "objective" in self.model.original_model.params
-                and self.model.original_model.params["objective"] == "binary"
-            ):
-                if not from_call:
-                    warnings.warn(
-                        "LightGBM binary classifier with TreeExplainer shap values output has changed to a list of ndarray"
-                    )
+            # For sparse input LightGBM returns a sparse matrix, or one per class for multiclass models
+            if isinstance(phi, list):
+                phi = scipy.sparse.hstack(phi)
+            if scipy.sparse.issparse(phi):
+                phi = phi.toarray()
             if phi.shape[1] != X.shape[1] + 1:
                 try:
                     phi = phi.reshape(X.shape[0], phi.shape[1] // (X.shape[1] + 1), X.shape[1] + 1)
@@ -746,15 +774,17 @@ class TreeExplainer(Explainer):
             and self.data is None
         ):
             phi = self._short_circuit_tree_path_dependent_to_external_shap_calculation(
-                X, tree_limit, approximate, check_additivity, from_call
+                X, tree_limit, approximate, check_additivity
             )
             if phi is not None:
                 return phi
 
-        _categorical_or_custom_missing_value_unsupported(self.model, X)
+        _categorical_input_unsupported(self.model, X)
+        X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, check_additivity = self._validate_inputs(
             X, y, tree_limit, check_additivity
         )
+        self._update_expected_value_for_tree_limit(tree_limit)
         transform = self.model.get_transform()
 
         # run the core algorithm using the C extension
@@ -786,6 +816,15 @@ class TreeExplainer(Explainer):
                 getattr(self, "enable_experimental", False),
             )
         else:
+            if self.data is not None and self.feature_perturbation != "tree_path_dependent":
+                raise ExplainerError(
+                    "Background data was provided to TreeExplainer. "
+                    "To run Saabas with covers reweighted by the background data, pass "
+                    'feature_perturbation="tree_path_dependent" in TreeExplainer initialization '
+                    "and then use explainer.shap_values(X, approximate=True). "
+                    "To run the normal Saabas computation with the node covers stored in the model, "
+                    "initialize TreeExplainer without background data."
+                )
             _cext.dense_tree_saabas(
                 self.model.children_left,
                 self.model.children_right,
@@ -806,7 +845,7 @@ class TreeExplainer(Explainer):
 
         out = self._get_shap_output(phi, flat_output)
         if check_additivity and self.model.model_output == "raw":
-            self.assert_additivity(out, self.model.predict(X))  # type: ignore[arg-type]
+            self.assert_additivity(out, self.model.predict(X, tree_limit=tree_limit))  # type: ignore[arg-type]
 
         # This statements handles the case of multiple outputs
         # e.g. a multi-class classification problem, multi-target regression problem
@@ -888,11 +927,15 @@ class TreeExplainer(Explainer):
             tree_limit = -1 if self.model.tree_limit is None else self.model.tree_limit
 
         # shortcut using the C++ version of Tree SHAP in XGBoost
-        if self.model.model_type == "xgboost" and self.feature_perturbation == "tree_path_dependent":
+        if (
+            self.model.model_type == "xgboost"
+            and self.feature_perturbation == "tree_path_dependent"
+            and self.data is None
+        ):
             import xgboost
 
             if not isinstance(X, xgboost.core.DMatrix):
-                X = xgboost.DMatrix(X)
+                X = xgboost.DMatrix(X, **getattr(self.model, "_xgb_dmatrix_props", {}))
 
             n_iterations = _xgboost_n_iterations(tree_limit, self.model.num_stacked_models)
             phi = self.model.original_model.predict(
@@ -934,8 +977,10 @@ class TreeExplainer(Explainer):
                 self.expected_value = getattr(self, "expected_value", phi[0, -1, -1])
                 return phi[:, :-1, :-1]
 
-        _categorical_or_custom_missing_value_unsupported(self.model, X)
+        _categorical_input_unsupported(self.model, X)
+        X = self.model.preprocess_data(X)
         X, y, X_missing, flat_output, tree_limit, _ = self._validate_inputs(X, y, tree_limit, False)
+        self._update_expected_value_for_tree_limit(tree_limit)
         # run the core algorithm using the C extension
         assert_import("cext")
         phi = np.zeros((X.shape[0], X.shape[1] + 1, X.shape[1] + 1, self.model.num_outputs))
@@ -1069,6 +1114,7 @@ class TreeEnsemble:
     max_depth: int
     _xgboost_n_outputs: int
     _xgb_dmatrix_props: dict[str, Any]
+    missing_value: np.float32
 
     def __init__(
         self,
@@ -1080,6 +1126,8 @@ class TreeEnsemble:
         self.model_type = "internal"
         self.trees = None
         self.base_offset = 0
+        # a value that the model reads as missing, like NaN (XGBoost's `missing`, LightGBM's `zero_as_missing`)
+        self.missing_value = np.float32(np.nan)
         self.model_output = model_output
         self.objective = None  # what we explain when explaining the loss of the model
         self.tree_output = None  # what are the units of the values in the leaves of the trees
@@ -1485,6 +1533,7 @@ class TreeEnsemble:
             # Some properties of the sklearn API are passed to a DMatrix object in
             # xgboost We need to make sure we do the same here - GH #3313
             self._xgb_dmatrix_props = get_xgboost_dmatrix_properties(model)
+            self.missing_value = np.float32(self._xgb_dmatrix_props.get("missing", np.nan))
         elif safe_isinstance(model, ["xgboost.sklearn.XGBRegressor", "xgboost.sklearn.XGBRanker"]):
             self.original_model = model.get_booster()
             self._set_xgboost_model_attributes(
@@ -1496,11 +1545,15 @@ class TreeEnsemble:
             # Some properties of the sklearn API are passed to a DMatrix object in
             # xgboost We need to make sure we do the same here - GH #3313
             self._xgb_dmatrix_props = get_xgboost_dmatrix_properties(model)
+            self.missing_value = np.float32(self._xgb_dmatrix_props.get("missing", np.nan))
         elif safe_isinstance(model, "lightgbm.basic.Booster"):
             assert_import("lightgbm")
             self.model_type = "lightgbm"
             self.original_model = model
+            self.num_stacked_models = self.original_model.num_model_per_iteration()
             tree_info = self.original_model.dump_model()["tree_info"]
+            if _lightgbm_reads_zero_as_missing(tree_info):
+                self.missing_value = np.float32(0.0)
             try:
                 self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
             except Exception:
@@ -1514,6 +1567,8 @@ class TreeEnsemble:
             self.model_type = "gpboost"
             self.original_model = model
             tree_info = self.original_model.dump_model()["tree_info"]
+            if _lightgbm_reads_zero_as_missing(tree_info):
+                self.missing_value = np.float32(0.0)
             try:
                 self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
             except Exception:
@@ -1527,6 +1582,8 @@ class TreeEnsemble:
             self.model_type = "lightgbm"
             self.original_model = model.booster_
             tree_info = self.original_model.dump_model()["tree_info"]
+            if _lightgbm_reads_zero_as_missing(tree_info):
+                self.missing_value = np.float32(0.0)
             try:
                 self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
             except Exception:
@@ -1541,6 +1598,8 @@ class TreeEnsemble:
             self.model_type = "lightgbm"
             self.original_model = model.booster_
             tree_info = self.original_model.dump_model()["tree_info"]
+            if _lightgbm_reads_zero_as_missing(tree_info):
+                self.missing_value = np.float32(0.0)
             try:
                 self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
             except Exception:
@@ -1550,10 +1609,12 @@ class TreeEnsemble:
         elif safe_isinstance(model, "lightgbm.sklearn.LGBMClassifier"):
             assert_import("lightgbm")
             self.model_type = "lightgbm"
-            if model.n_classes_ > 2:
-                self.num_stacked_models = model.n_classes_
             self.original_model = model.booster_
+            # Two classes can mean one binary margin or two multiclass margins.
+            self.num_stacked_models = self.original_model.num_model_per_iteration()
             tree_info = self.original_model.dump_model()["tree_info"]
+            if _lightgbm_reads_zero_as_missing(tree_info):
+                self.missing_value = np.float32(0.0)
             try:
                 self.trees = [SingleTree(e, data=data, data_missing=data_missing) for e in tree_info]
             except Exception:
@@ -1660,6 +1721,7 @@ class TreeEnsemble:
             self.base_offset = model.init_params[param_idx]
         elif safe_isinstance(model, ["treelite.Model", "treelite.core.Model"]):
             assert_import("treelite")
+            self.model_type = "treelite"
             self.original_model = model
             loader = TreeliteModelLoader(model)
             self.trees = loader.get_trees(data=data, data_missing=data_missing)
@@ -1718,7 +1780,7 @@ class TreeEnsemble:
                     self.fully_defined_weighting = False
 
             self.num_nodes = np.array([len(t.values) for t in self.trees], dtype=np.int32)
-            self.max_depth = np.max([t.max_depth for t in self.trees])
+            self.max_depth = int(np.max([t.max_depth for t in self.trees]))
 
             # make sure the base offset is a 1D array
             if not hasattr(self.base_offset, "__len__") or len(self.base_offset) == 0:
@@ -1800,9 +1862,64 @@ class TreeEnsemble:
 
         return transform
 
+    def preprocess_data(
+        self,
+        X: npt.NDArray[Any] | pd.Series | pd.DataFrame | scipy.sparse.sparray | scipy.sparse.spmatrix,
+    ) -> npt.NDArray[Any]:
+        """Convert a dataset to the array that the tree algorithms read.
+
+        The background data, the data to explain and the input of :meth:`predict` all go through
+        this method, so that they are preprocessed in the same way.
+
+        Parameters
+        ----------
+        X : numpy.ndarray, pandas.Series, pandas.DataFrame or scipy.sparse matrix
+            The dataset to preprocess.
+
+        Returns
+        -------
+        numpy.ndarray
+            An array with the input dtype of the model, in which a missing value is NaN. The
+            preprocessing is done on a copy, so the given data is never modified. When no
+            preprocessing is needed, the input array itself is returned (not a copy), so make
+            sure that the output of this method is not modified later on.
+
+        """
+        # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
+        if isinstance(X, (pd.Series, pd.DataFrame)):
+            X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
+
+        if scipy.sparse.issparse(X) and hasattr(X, "toarray"):
+            if self.model_type in ("xgboost", "treelite"):
+                # XGBoost and Treelite read an entry that a sparse matrix does not store as missing, not as 0.
+                # XGBoost converts COO input to CSR, which sums the entries stored more than once.
+                stored = scipy.sparse.coo_array(X.tocsr() if X.format == "coo" else X)  # type: ignore[union-attr]
+                X = np.full(stored.shape, np.nan, dtype=self.input_dtype)
+                X[stored.coords] = stored.data
+            else:
+                X = X.toarray()
+
+        if X.dtype != self.input_dtype:
+            X = X.astype(self.input_dtype)
+
+        if not np.isnan(getattr(self, "missing_value", np.nan)):
+            # the model reads this value as missing, so we make it NaN
+            if self.model_type in ("lightgbm", "gpboost"):
+                # LightGBM reads every value within its kZeroThreshold (1e-35f) of 0 as 0
+                is_missing = np.abs(X) <= np.float32(1e-35)
+                if self.trees is not None:
+                    # in a categorical split, 0 is category 0 and not a missing value
+                    is_missing[..., np.unique(self.features[self.threshold_types > 0])] = False
+            else:
+                # XGBoost compares the values as float32
+                is_missing = X.astype(np.float32) == self.missing_value
+            if np.any(is_missing):
+                X = np.where(is_missing, np.nan, X)
+        return X
+
     def predict(
         self,
-        X: npt.NDArray[Any] | pd.Series | pd.DataFrame,
+        X: npt.NDArray[Any] | pd.Series | pd.DataFrame | scipy.sparse.sparray | scipy.sparse.spmatrix,
         y: npt.NDArray[Any] | None = None,
         output: str | None = None,
         tree_limit: int | None = None,
@@ -1833,15 +1950,11 @@ class TreeEnsemble:
         if tree_limit is None:
             tree_limit = -1 if self.tree_limit is None else self.tree_limit
 
-        # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
-        if isinstance(X, (pd.Series, pd.DataFrame)):
-            X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
+        X = self.preprocess_data(X)
         flat_output = False
         if len(X.shape) == 1:
             flat_output = True
             X = X.reshape(1, X.shape[0])
-        if X.dtype.type != self.input_dtype:
-            X = X.astype(self.input_dtype)
         X_missing = np.isnan(X, dtype=bool)
         if y is not None:
             y = np.asarray(y)
@@ -2109,7 +2222,12 @@ class SingleTree:
                         self.children_right[vsplit_idx] = right_child["split_index"]
                     else:
                         self.children_right[vsplit_idx] = right_child["leaf_index"] + num_parents
-                    if vertex["default_left"]:
+                    if vertex["missing_type"] == "None" and vertex["decision_type"] == "<=":
+                        # LightGBM replaces NaN with 0.0 when the training data had no missing values
+                        default_left = 0.0 <= vertex["threshold"]
+                    else:
+                        default_left = vertex["default_left"]
+                    if default_left:
                         self.children_default[vsplit_idx] = self.children_left[vsplit_idx]
                     else:
                         self.children_default[vsplit_idx] = self.children_right[vsplit_idx]

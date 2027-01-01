@@ -91,7 +91,7 @@ def violin(
     cmap : str or Colormap, optional
         Colormap to use for coloring points by feature value.
     color_bar_label_size : int, optional
-        Font size for the color bar label. Default is 11.
+        Font size for the color bar label. Default is 12.
     color_bar_tick_size : int, optional
         Font size for the color bar ticks. Default is 11.
     axhline_lw : float, optional
