@@ -153,6 +153,7 @@ class Deserializer:
                 f"The file being loaded was saved with a block version of {block_version}, "
                 f"but the current deserializer in SHAP only support up to version {self.block_max_version}."
             )
+        self.block_version = block_version
         return self
 
     def __exit__(self, exception_type, exception_value, traceback):
