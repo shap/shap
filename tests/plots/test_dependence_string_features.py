@@ -1,9 +1,31 @@
 from typing import Any
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
 import shap
+
+
+def test_dependence_string_labels_after_missing_value(monkeypatch):
+    """Keep display labels when the first plotted value is missing."""
+    monkeypatch.setattr(np.random, "shuffle", lambda indices: None)
+    features = np.array([[np.nan], [1.0], [2.0]])
+    display_features = np.array([[np.nan], ["low"], ["high"]], dtype=object)
+    fig, ax = plt.subplots()
+    try:
+        shap.dependence_plot(
+            0,
+            np.zeros_like(features),
+            features,
+            display_features=display_features,
+            interaction_index=None,
+            ax=ax,
+            show=False,
+        )
+        assert {tick.get_text(): tick.get_position()[0] for tick in ax.get_xticklabels()} == {"low": 1, "high": 2}
+    finally:
+        plt.close(fig)
 
 
 def test_dependence_one_string_feature():
