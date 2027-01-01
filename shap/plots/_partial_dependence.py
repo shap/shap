@@ -49,7 +49,15 @@ def partial_dependence(
     ax=None,
     show=True,
 ):
-    """A basic partial dependence plot function."""
+    """A basic partial dependence plot function.
+
+    ``model_expected_value`` controls the horizontal ``E[f(x)]`` reference line:
+    ``True`` computes the model mean over ``data``; ``False`` or ``None`` falls back
+    to ``shap_values.base_values`` when ``shap_values`` is provided (and omits the
+    line otherwise); a finite numeric scalar draws the line at that value even when
+    ``shap_values`` is provided. Non-bool/non-numeric inputs raise ``TypeError``, and
+    ``NaN`` raises ``ValueError``.
+    """
     if isinstance(data, Explanation):
         features = data.data
         shap_values = data
@@ -156,23 +164,39 @@ def partial_dependence(
             ax3.tick_params(length=0, labelsize=11)
             ax1.axvline(mval, color="#999999", zorder=-1, linestyle="--", linewidth=1)
 
-        if model_expected_value is not False or shap_values is not None:
-            if model_expected_value is True:
+        expected_value: typing.Any
+        if isinstance(model_expected_value, (bool, np.bool_)):
+            if model_expected_value:
                 if use_dataframe:
-                    model_expected_value = model(pd.DataFrame(features, columns=feature_names)).mean()
+                    expected_value = model(pd.DataFrame(features, columns=feature_names)).mean()
                 else:
-                    model_expected_value = model(features).mean()
+                    expected_value = model(features).mean()
+            elif shap_values is not None:
+                expected_value = shap_values.base_values
             else:
-                model_expected_value = shap_values.base_values
-            ymin, ymax = ax1.get_ylim()
+                expected_value = None
+        elif model_expected_value is None:
+            expected_value = shap_values.base_values if shap_values is not None else None
+        elif isinstance(model_expected_value, (int, float, np.integer, np.floating)):
+            if isinstance(model_expected_value, (float, np.floating)) and np.isnan(model_expected_value):
+                raise ValueError("`model_expected_value` cannot be NaN.")
+            expected_value = (
+                model_expected_value.item() if isinstance(model_expected_value, np.generic) else model_expected_value
+            )
+        else:
+            raise TypeError(
+                f"`model_expected_value` must be a bool or numeric scalar, got {type(model_expected_value).__name__}."
+            )
+
+        ax4 = None
+        if expected_value is not None:
             ax4 = ax2.twinx()
-            ax4.set_ylim(ymin, ymax)
-            ax4.set_yticks([model_expected_value])
+            ax4.set_yticks([expected_value])
             ax4.set_yticklabels(["E[f(x)]"])
             ax4.spines["right"].set_visible(False)
             ax4.spines["top"].set_visible(False)
             ax4.tick_params(length=0, labelsize=11)
-            ax1.axhline(model_expected_value, color="#999999", zorder=-1, linestyle="--", linewidth=1)
+            ax1.axhline(expected_value, color="#999999", zorder=-1, linestyle="--", linewidth=1)
 
         if shap_values is not None:
             # vals = shap_values.values[:, ind]
@@ -200,6 +224,9 @@ def partial_dependence(
             plt.setp(stemlines, "linewidth", 2)
             plt.setp(markerline, "color", "black")
             plt.setp(markerline, "markersize", 4)
+
+        if ax4 is not None:
+            ax4.set_ylim(*ax1.get_ylim())
 
         if show:
             plt.show()
