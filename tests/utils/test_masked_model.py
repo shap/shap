@@ -3,7 +3,7 @@ import pytest
 from shap._cutils import _init_masks  # type: ignore[attr-defined]
 
 from shap.links import identity, logit
-from shap.utils._masked_model import _build_fixed_output
+from shap.utils._masked_model import _build_fixed_output, link_reweighting
 
 
 def test_init_masks():
@@ -132,3 +132,23 @@ def test_build_fixed_output_matches_numpy(output_count, dtype, weighted):
     )
 
     np.testing.assert_allclose(averaged_outs, expected, rtol=2e-3, atol=2e-3)
+
+
+def test_link_reweighting_clipping_plateau():
+    """Background predictions on logit's clipping plateau must not give NaN weights.
+
+    With every prediction below the 1e-10 clip bound, link(p) equals
+    link(mean(p)) for all rows, so the reweighting ratio is x/0. The
+    weights must stay finite and keep mean(weights * link(p)) equal to
+    link(mean(p)) (the additivity the linearization exists to preserve).
+    """
+    p = np.array([1e-12, 2e-12])
+    with np.errstate(all="raise"):
+        weights = link_reweighting(p, logit)
+    assert np.all(np.isfinite(weights))
+    assert np.mean(weights * logit(p)) == pytest.approx(logit(np.mean(p)))
+
+    # control: ordinary background predictions remain finite too
+    p = np.array([0.1, 0.2])
+    weights = link_reweighting(p, logit)
+    assert np.all(np.isfinite(weights))
