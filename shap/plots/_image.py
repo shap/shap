@@ -181,9 +181,7 @@ def image(
                 if labels.shape[0] > 1 or row == 0:
                     axes[row, i + 1].set_title(labels[row, i], **label_kwargs)
             sv = shap_values[i][row] if len(shap_values[i][row].shape) == 2 else shap_values[i][row].sum(-1)
-            axes[row, i + 1].imshow(
-                x_curr_gray, cmap=plt.get_cmap("gray"), alpha=0.15, extent=(-1, sv.shape[1], sv.shape[0], -1)
-            )
+            axes[row, i + 1].imshow(x_curr_gray, cmap=plt.get_cmap("gray"), alpha=0.15)
             im = axes[row, i + 1].imshow(sv, cmap=cmap, vmin=-max_val, vmax=max_val)
             axes[row, i + 1].axis("off")
     if hspace == "auto":
