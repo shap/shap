@@ -93,6 +93,7 @@ def test_decision_xlim_centered_on_base_value(sign):
     shap_values = sign * np.array([[1.0, 2.0, 1.0], [-0.5, 0.0, 0.0]])
     result = shap.decision_plot(base_value, shap_values, show=False, return_objects=True)
     plt.close()
+    assert result is not None and result.xlim is not None
     assert np.mean(result.xlim) == pytest.approx(base_value)
 
 
@@ -101,6 +102,7 @@ def test_decision_xlim_does_not_overflow_with_low_precision():
     shap_values = np.array([[-40000.0]], dtype=np.float16)
     result = shap.decision_plot(0.5, shap_values, show=False, return_objects=True)
     plt.close()
+    assert result is not None and result.xlim is not None
     assert np.isfinite(result.xlim).all()
 
 
