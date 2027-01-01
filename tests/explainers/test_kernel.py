@@ -432,6 +432,33 @@ def test_kernel_integer_background_keeps_float_instance_values(sparse, x_value):
     np.testing.assert_allclose(shap_values, [[1e9 * (x_value - 1), 0]], atol=1e-3)
 
 
+@pytest.mark.parametrize("sparse", [False, True])
+@pytest.mark.parametrize("integer_background", [True, False])
+def test_kernel_large_integer_values_survive_dtype_promotion(sparse, integer_background):
+    """Promoting int64 and float64 to float64 must not round integers above 2**53.
+
+    The synthetic rows mix background and instance values. With a float64 buffer the
+    background value 2**53 + 1 below was stored as 2**53, so the model saw an even
+    first feature in every synthetic row while the expected value used the original
+    odd value, and the irrelevant second feature was given half the effect.
+    """
+    large = np.array([[2**53 + 1, 0]], dtype=np.int64)
+    small = np.array([[0.0, 1.0]])
+    background, x = (large, small) if integer_background else (small, large)
+    if sparse:
+        background, x = scipy.sparse.csr_matrix(background), scipy.sparse.csr_matrix(x)
+
+    def model(data):
+        if scipy.sparse.issparse(data):
+            data = data.toarray()
+        return np.array([int(row[0]) % 2 for row in np.asarray(data)], dtype=float)
+
+    shap_values = shap.KernelExplainer(model, background).shap_values(x, l1_reg=0)
+    # Only the first feature affects the model, and it flips its parity
+    expected = [[-1.0, 0.0]] if integer_background else [[1.0, 0.0]]
+    np.testing.assert_allclose(shap_values, expected)
+
+
 def test_kernel_explainer_with_tensors():
     # GH 3492
     tf = pytest.importorskip("tensorflow")

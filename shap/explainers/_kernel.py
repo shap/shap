@@ -646,9 +646,28 @@ class KernelExplainer(Explainer):
 
     def allocate(self, x_dtype: npt.DTypeLike | None = None) -> None:
         # The synthetic rows mix background and instance values, so their dtype must hold both: an
-        # integer background would otherwise truncate the values of a float instance
-        dtype = self.data.data.dtype if x_dtype is None else np.result_type(self.data.data.dtype, x_dtype)
-        if scipy.sparse.issparse(self.data.data):
+        # integer background would otherwise truncate the values of a float instance, while
+        # np.result_type(int64, float64) is float64, which rounds integers above 2**53. Promote
+        # such mixes to extended precision where the platform has it (a 64-bit mantissa holds every
+        # 64-bit integer and every float64 exactly); elsewhere fall back to object, which holds
+        # both exactly, rather than silently changing the background values.
+        if x_dtype is None:
+            dtype = np.dtype(self.data.data.dtype)
+        else:
+            dtype = np.result_type(self.data.data.dtype, x_dtype)
+            inputs = (np.dtype(self.data.data.dtype), np.dtype(x_dtype))
+            if (
+                dtype.kind in "fc"
+                and np.finfo(dtype).nmant < 63
+                and any(d.kind in "iu" and d.itemsize == 8 for d in inputs)
+            ):
+                wider = np.clongdouble if dtype.kind == "c" else np.longdouble
+                dtype = np.dtype(wider) if np.finfo(wider).nmant >= 63 else np.dtype(object)
+        if scipy.sparse.issparse(self.data.data) and dtype == np.dtype(object):
+            # scipy sparse matrices do not support object dtype, so the synthetic rows are dense
+            # in this case; the alternative is rounding the values the model is evaluated on
+            self.synth_data = np.tile(self.data.data.toarray(), (self.nsamples, 1)).astype(object, copy=False)
+        elif scipy.sparse.issparse(self.data.data):
             # We tile the sparse matrix in csr format but convert it to lil
             # for performance when adding samples
             shape = self.data.data.shape
@@ -692,18 +711,38 @@ class KernelExplainer(Explainer):
         w: float,
     ) -> None:
         offset = self.nsamplesAdded * self.N
+
+        def assign(columns: Any, values: Any) -> None:
+            synth_dtype = np.dtype(self.synth_data.dtype)
+            if (
+                scipy.sparse.issparse(self.synth_data)
+                and synth_dtype.kind in "fc"
+                and np.finfo(synth_dtype).nmant >= 63
+            ):
+                # Assigning an array into a sparse matrix goes through float64 and would round
+                # the large integers the extended-precision buffer exists to preserve; scalar
+                # assignment does not
+                if scipy.sparse.issparse(values):
+                    values = values.toarray()
+                values = np.asarray(values).ravel().astype(synth_dtype, copy=False)
+                for row in range(self.N):
+                    for column, value in zip(columns, values, strict=True):
+                        self.synth_data[offset + row, column] = value
+            else:
+                self.synth_data[offset : offset + self.N, columns] = values
+
         if isinstance(self.varyingFeatureGroups, (list,)):
             for j in range(self.M):
                 for k in self.varyingFeatureGroups[j]:
                     if m[j] == 1.0:
-                        self.synth_data[offset : offset + self.N, k] = x[0, k]
+                        assign([k], x[0, k])
         else:
             # for non-jagged numpy array we can significantly boost performance
             mask = m == 1.0
             groups = self.varyingFeatureGroups[mask]
             if len(groups.shape) == 2:
                 for group in groups:
-                    self.synth_data[offset : offset + self.N, group] = x[0, group]
+                    assign(group, x[0, group])
             else:
                 # further performance optimization in case each group has a single feature
                 evaluation_data = x[0, groups]
@@ -711,7 +750,7 @@ class KernelExplainer(Explainer):
                 # is all sparse, make evaluation data dense
                 if scipy.sparse.issparse(x) and not scipy.sparse.issparse(self.synth_data):
                     evaluation_data = evaluation_data.toarray()
-                self.synth_data[offset : offset + self.N, groups] = evaluation_data
+                assign(groups, evaluation_data)
         self.maskMatrix[self.nsamplesAdded, :] = m
         self.kernelWeights[self.nsamplesAdded] = w
         self.nsamplesAdded += 1
