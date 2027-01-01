@@ -88,14 +88,17 @@ def potential_interactions(shap_values_column: Any, shap_values_matrix: Any) -> 
     else:
         inds = np.arange(X.shape[0])
 
-    x = shap_values_column.data[inds]
+    # The sampled indices are row positions, independent of pandas index labels.
+    column = shap_values_column.data
+    x = column.iloc[inds].to_numpy() if isinstance(column, pd.Series) else column[inds]
     srt = np.argsort(x)
     shap_ref = shap_values_column.values[inds]
     shap_ref = shap_ref[srt]
     inc = max(min(int(len(x) / 10.0), 50), 1)
     interactions = []
     for i in range(X.shape[1]):
-        encoded_val_other = encode_array_if_needed(X[inds, i][srt], dtype=float)
+        other = X.iloc[inds, i].to_numpy() if isinstance(X, pd.DataFrame) else X[inds, i]
+        encoded_val_other = encode_array_if_needed(other[srt], dtype=float)
 
         val_other = encoded_val_other
         v = 0.0
