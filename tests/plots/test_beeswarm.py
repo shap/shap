@@ -1,6 +1,7 @@
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from numpy.testing import assert_array_equal, assert_equal
 
 import shap
 from shap.plots.colors import (
@@ -119,3 +120,41 @@ def test_beeswarm_colors_values_with_data(color):
         data=np.array([["cat"] * 5] * 100),
     )
     shap.plots.beeswarm(explanation, show=False, color_bar=True, color=color)
+
+
+def draw_dots(rng=None):
+    """Draw a beeswarm plot of fixed data and return the dot positions in drawing order."""
+    rs = np.random.RandomState(0)
+    explanation = shap.Explanation(values=rs.randn(200, 3), data=rs.randn(200, 3))
+    plt.figure()
+    ax = shap.plots.beeswarm(explanation, show=False, rng=rng)
+    return np.concatenate([dots.get_offsets() for dots in ax.collections])
+
+
+def test_beeswarm_rng_reproducible():
+    """The same seed gives the same plot, and another seed gives another one."""
+    dots = draw_dots(rng=17)
+    assert_array_equal(draw_dots(rng=17), dots)
+    assert not np.array_equal(draw_dots(rng=18), dots)
+
+
+@pytest.mark.parametrize(
+    "rng",
+    [
+        np.random.default_rng(167089660),
+        17,
+        np.random.SeedSequence(entropy=60767),
+    ],
+)
+def test_beeswarm_rng_insulated(rng):
+    """Passing `rng` leaves the global NumPy random state alone, see SPEC 7."""
+    state_before = np.random.get_state()
+    draw_dots(rng=rng)
+    assert_equal(np.random.get_state(), state_before)
+
+
+def test_beeswarm_global_seed_warning():
+    """Relying on `np.random.seed` still works, but warns as we prepare for SPEC 7."""
+    np.random.seed(0)
+    with pytest.warns(FutureWarning, match="NumPy global RNG"):
+        draw_dots()
