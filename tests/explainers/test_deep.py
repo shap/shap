@@ -320,6 +320,27 @@ TORCH_DEVICES = [
 ]
 
 
+@pytest.mark.parametrize("ndim", [1, 2, 3])
+def test_pytorch_overlapping_maxpool(ndim):
+    torch = pytest.importorskip("torch")
+    from torch import nn
+
+    class Model(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.pool = getattr(nn, f"MaxPool{ndim}d")(2, stride=1)
+
+        def forward(self, x):
+            return self.pool(x).flatten(1).sum(1, keepdim=True)
+
+    x = torch.zeros((1, 1) + (3,) * ndim, device="cpu")
+    x[(0, 0) + (1,) * ndim] = 3
+    explainer = shap.DeepExplainer(Model(), torch.zeros_like(x))
+
+    # The center feature is the maximum in all 2**ndim windows.
+    np.testing.assert_array_equal(explainer.shap_values(x), (2**ndim * x).unsqueeze(-1).numpy())
+
+
 @pytest.mark.parametrize("torch_device", TORCH_DEVICES)
 @pytest.mark.parametrize("interim", [True, False])
 def test_pytorch_mnist_cnn_call(torch_device, interim):
