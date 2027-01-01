@@ -459,6 +459,68 @@ def test_kernel_large_integer_values_survive_dtype_promotion(sparse, integer_bac
     np.testing.assert_allclose(shap_values, expected)
 
 
+@pytest.mark.parametrize("sparse", [False, True])
+@pytest.mark.parametrize("integer_background", [True, False])
+def test_kernel_mixed_integer_float_keeps_result_dtype_when_exact(sparse, integer_background):
+    """Mixed int64 and float64 inputs that float64 represents exactly keep float64 rows.
+
+    Promoting every such mix to extended precision fed models a dtype they
+    never saw in the background or the instance; np.linalg.det, for example,
+    rejects float128. Sparse inputs also stopped being sparse on platforms
+    where longdouble is no wider than float64.
+    """
+    background = np.array([[1, 0, 0, 1]], dtype=np.int64 if integer_background else float)
+    x = np.array([[2, 0, 0, 2]], dtype=float if integer_background else np.int64)
+    if sparse:
+        background, x = scipy.sparse.csr_matrix(background), scipy.sparse.csr_matrix(x)
+
+    seen = []
+
+    def model(data):
+        seen.append((scipy.sparse.issparse(data), np.dtype(data.dtype)))
+        dense = data.toarray() if scipy.sparse.issparse(data) else np.asarray(data)
+        return np.linalg.det(dense.reshape(-1, 2, 2))
+
+    shap_values = shap.KernelExplainer(model, background).shap_values(x, l1_reg=0)
+    # det goes from 1 to 4, and the two varying features contribute equally
+    np.testing.assert_allclose(shap_values, [[1.5, 0, 0, 1.5]])
+    assert seen
+    assert all(is_sparse == sparse for is_sparse, _ in seen)
+    assert all(dtype in (np.dtype(np.int64), np.dtype(np.float64)) for _, dtype in seen)
+
+
+def test_kernel_sparse_integer_background_stays_sparse_when_exact():
+    """A wide sparse int64 background with a float instance does not densify.
+
+    The dense object fallback tiled the whole background, so memory scaled
+    with nsamples * rows * columns instead of the stored entries, even when
+    every integer value was small enough for float64.
+    """
+    background = scipy.sparse.csr_matrix(([1, 1], [0, 99_999], [0] + [2] * 10), shape=(10, 100_000), dtype=np.int64)
+    x = scipy.sparse.csr_matrix(([2.0, 2.0], [0, 99_999], [0, 2]), shape=(1, 100_000))
+
+    seen = []
+
+    def model(data):
+        seen.append((scipy.sparse.issparse(data), np.dtype(data.dtype)))
+        return np.asarray(data.sum(axis=1)).ravel()
+
+    explainer = shap.KernelExplainer(model, background)
+    shap_values = explainer.shap_values(x, l1_reg=0)
+    # The background mean is 0.2 and the instance sums to 4, split equally
+    # between the two varying features
+    expected = np.zeros((1, 100_000))
+    expected[0, [0, 99_999]] = 1.9
+    np.testing.assert_allclose(shap_values, expected)
+    assert scipy.sparse.issparse(explainer.synth_data)
+    assert explainer.synth_data.dtype == np.float64
+    # Two samples over ten background rows, with two varying columns
+    assert explainer.synth_data.nnz <= 40
+    assert seen
+    assert all(is_sparse for is_sparse, _ in seen)
+    assert all(dtype in (np.dtype(np.int64), np.dtype(np.float64)) for _, dtype in seen)
+
+
 def test_kernel_explainer_with_tensors():
     # GH 3492
     tf = pytest.importorskip("tensorflow")

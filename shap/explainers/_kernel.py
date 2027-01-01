@@ -434,7 +434,7 @@ class KernelExplainer(Explainer):
                     self.nsamples = self.max_samples
 
             # reserve space for some of our computations
-            self.allocate(instance.x.dtype)
+            self.allocate(instance.x)
 
             # weight the different subset sizes
             num_subset_sizes = int(np.ceil((self.M - 1) / 2.0))
@@ -644,28 +644,67 @@ class KernelExplainer(Explainer):
             varying_indices = varying_indices[mask]
             return varying_indices
 
-    def allocate(self, x_dtype: npt.DTypeLike | None = None) -> None:
+    @staticmethod
+    def _exactly_representable(values: npt.NDArray[Any], dtype: np.dtype[Any]) -> bool:
+        """Return True if every integer in values is stored exactly by dtype.
+
+        Comparing through object dtype keeps the check exact over the full
+        64-bit range, where converting back from float would overflow. The
+        scan runs in bounded chunks so a large background needs no second
+        full-size copy.
+        """
+        flat = np.asarray(values).ravel()
+        for start in range(0, flat.size, 1_000_000):
+            chunk = flat[start : start + 1_000_000]
+            if not np.all(chunk.astype(object) == chunk.astype(dtype).astype(object)):
+                return False
+        return True
+
+    @staticmethod
+    def _stored_integer_values(data: Any) -> npt.NDArray[Any]:
+        # Implicit sparse zeros are exact in any dtype, so only the stored
+        # values need checking. Sum duplicate entries first, since that sum
+        # is the value the model sees.
+        if scipy.sparse.issparse(data):
+            csr = data.tocsr()
+            if not csr.has_canonical_format:
+                csr = csr.copy()
+                csr.sum_duplicates()
+            return np.asarray(csr.data)
+        return np.asarray(data)
+
+    def allocate(self, x: npt.NDArray[Any] | scipy.sparse.spmatrix | None = None) -> None:
         # The synthetic rows mix background and instance values, so their dtype must hold both: an
         # integer background would otherwise truncate the values of a float instance, while
         # np.result_type(int64, float64) is float64, which rounds integers above 2**53. Promote
-        # such mixes to extended precision where the platform has it (a 64-bit mantissa holds every
-        # 64-bit integer and every float64 exactly); elsewhere fall back to object, which holds
-        # both exactly, rather than silently changing the background values.
-        if x_dtype is None:
+        # only when a 64-bit integer value present would actually round, so ordinary mixed
+        # inputs keep the result dtype models expect and sparse inputs stay sparse. Where
+        # promotion is needed, extended precision holds every 64-bit integer and every float64
+        # exactly (a 64-bit mantissa); on platforms where longdouble is no wider than float64,
+        # fall back to object, which holds both exactly, rather than silently rounding.
+        if x is None:
             dtype = np.dtype(self.data.data.dtype)
         else:
-            dtype = np.result_type(self.data.data.dtype, x_dtype)
-            inputs = (np.dtype(self.data.data.dtype), np.dtype(x_dtype))
-            if (
+            dtype = np.result_type(self.data.data.dtype, x.dtype)
+            inputs = ((self.data.data, np.dtype(self.data.data.dtype)), (x, np.dtype(x.dtype)))
+            needs_wider = (
                 dtype.kind in "fc"
                 and np.finfo(dtype).nmant < 63
-                and any(d.kind in "iu" and d.itemsize == 8 for d in inputs)
-            ):
+                and any(
+                    d.kind in "iu"
+                    and d.itemsize == 8
+                    and not self._exactly_representable(self._stored_integer_values(data), dtype)
+                    for data, d in inputs
+                )
+            )
+            if needs_wider:
                 wider = np.clongdouble if dtype.kind == "c" else np.longdouble
                 dtype = np.dtype(wider) if np.finfo(wider).nmant >= 63 else np.dtype(object)
         if scipy.sparse.issparse(self.data.data) and dtype == np.dtype(object):
             # scipy sparse matrices do not support object dtype, so the synthetic rows are dense
-            # in this case; the alternative is rounding the values the model is evaluated on
+            # in this case, which now requires integer values float64 cannot represent on a
+            # platform without wider float; the alternative is rounding the values the model
+            # is evaluated on
             self.synth_data = np.tile(self.data.data.toarray(), (self.nsamples, 1)).astype(object, copy=False)
         elif scipy.sparse.issparse(self.data.data):
             # We tile the sparse matrix in csr format but convert it to lil
