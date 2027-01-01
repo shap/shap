@@ -232,6 +232,11 @@ def test_independent_masker_invariants():
     assert invariants.shape == (3, 3)
     assert np.all(invariants)
 
+    # Values within np.isclose's default tolerances still differ: a Unix timestamp one second
+    # later, and a value on a 1e-9 scale
+    masker = shap.maskers.Independent(np.array([[1.7e9, 5e-9, 1.0], [1.7e9, 5e-9, 2.0]]))
+    np.testing.assert_array_equal(masker.invariants(np.array([1.7e9 + 1, 6e-9, 1.0])), [[0, 0, 1], [0, 0, 0]])
+
 
 def test_partition_masker_with_dataframe_init():
     """Test Partition masker can be initialized with DataFrame."""

@@ -434,7 +434,7 @@ class KernelExplainer(Explainer):
                     self.nsamples = self.max_samples
 
             # reserve space for some of our computations
-            self.allocate()
+            self.allocate(instance.x)
 
             # weight the different subset sizes
             num_subset_sizes = int(np.ceil((self.M - 1) / 2.0))
@@ -565,17 +565,36 @@ class KernelExplainer(Explainer):
 
     @staticmethod
     def not_equal(i: Any, j: Any) -> int:
+        # Numbers are compared exactly, not with a tolerance: with the default tolerances, values such
+        # as two Unix timestamps an hour apart, or any two values on a 1e-9 scale, would count as equal
+        # and the feature would be left out of the explanation. np.allclose is not used even with
+        # rtol=0 and atol=0, because it converts integers to float64 and so loses integers above 2**53.
         number_types = (int, float, np.number)
         if isinstance(i, number_types) and isinstance(j, number_types):
-            return 0 if np.allclose(i, j, equal_nan=True) else 1
+            return 0 if KernelExplainer._numbers_equal(i, j) else 1
         elif hasattr(i, "dtype") and hasattr(j, "dtype"):
             if np.issubdtype(i.dtype, np.number) and np.issubdtype(j.dtype, np.number):
-                return 0 if np.allclose(i, j, equal_nan=True) else 1
+                return 0 if KernelExplainer._numbers_equal(i, j) else 1
             if np.issubdtype(i.dtype, np.bool_) and np.issubdtype(j.dtype, np.bool_):
                 return 0 if np.allclose(i, j, equal_nan=True) else 1
             return 0 if all(i == j) else 1
         else:
             return 0 if i == j else 1
+
+    @staticmethod
+    def _numbers_equal(i: Any, j: Any) -> bool:
+        """Return True if all numbers in i and j are exactly equal, with NaN equal to NaN."""
+        i, j = np.asarray(i), np.asarray(j)
+        if {i.dtype.kind, j.dtype.kind} in ({"i", "f"}, {"u", "f"}):
+            # NumPy compares an integer with a float in float64, so integers above 2**53 would match
+            # their rounded value; Python compares int and float exactly
+            equal = i.astype(object) == j.astype(object)
+        else:
+            equal = i == j
+        # np.isnan only accepts floating and complex dtypes (Python ints above int64 give object arrays)
+        i_nan = np.isnan(i) if np.issubdtype(i.dtype, np.inexact) else False
+        j_nan = np.isnan(j) if np.issubdtype(j.dtype, np.inexact) else False
+        return bool(np.all(equal | (i_nan & j_nan)))
 
     def varying_groups(self, x: npt.NDArray[Any] | scipy.sparse.spmatrix) -> npt.NDArray[np.intp]:
         if not scipy.sparse.issparse(x):
@@ -595,22 +614,29 @@ class KernelExplainer(Explainer):
             varying_indices = []  # type: ignore[assignment]
             # go over all nonzero columns in background and evaluation data
             # if both background and evaluation are zero, the column does not vary
-            varying_indices = np.unique(np.union1d(self.data.data.nonzero()[1], x.nonzero()[1]))
+            background = self.data.data
+            # Multiple stored entries for one coordinate are still one row. Sum them before
+            # finding nonzeros so duplicates cannot hide an implicit zero in another row.
+            if scipy.sparse.issparse(background) and not background.has_canonical_format:
+                background = background.copy()
+                background.sum_duplicates()
+            varying_indices = np.unique(np.union1d(background.nonzero()[1], x.nonzero()[1]))
             remove_unvarying_indices = []
             for i in range(len(varying_indices)):
                 varying_index = varying_indices[i]
                 # now verify the nonzero values do vary
-                data_rows = self.data.data[:, [varying_index]]
+                data_rows = background[:, [varying_index]]
                 nonzero_rows = data_rows.nonzero()[0]
 
                 if nonzero_rows.size > 0:
                     background_data_rows = data_rows[nonzero_rows]
                     if scipy.sparse.issparse(background_data_rows):
                         background_data_rows = background_data_rows.toarray()
-                    num_mismatches = np.sum(np.abs(background_data_rows - x[0, varying_index]) > 1e-7)
+                    # exact comparison, as in not_equal
+                    x_value = x[0, [varying_index]][0, 0]
                     # Note: If feature column non-zero but some background zero, can't remove index
-                    if num_mismatches == 0 and not (
-                        np.abs(x[0, [varying_index]][0, 0]) > 1e-7 and len(nonzero_rows) < data_rows.shape[0]
+                    if self._numbers_equal(background_data_rows, x_value) and not (
+                        x_value != 0 and len(nonzero_rows) < data_rows.shape[0]
                     ):
                         remove_unvarying_indices.append(i)
             mask = np.ones(len(varying_indices), dtype=bool)
@@ -618,8 +644,69 @@ class KernelExplainer(Explainer):
             varying_indices = varying_indices[mask]
             return varying_indices
 
-    def allocate(self) -> None:
-        if scipy.sparse.issparse(self.data.data):
+    @staticmethod
+    def _exactly_representable(values: npt.NDArray[Any], dtype: np.dtype[Any]) -> bool:
+        """Return True if every integer in values is stored exactly by dtype.
+
+        Comparing through object dtype keeps the check exact over the full
+        64-bit range, where converting back from float would overflow. The
+        scan runs in bounded chunks so a large background needs no second
+        full-size copy.
+        """
+        flat = np.asarray(values).ravel()
+        for start in range(0, flat.size, 1_000_000):
+            chunk = flat[start : start + 1_000_000]
+            if not np.all(chunk.astype(object) == chunk.astype(dtype).astype(object)):
+                return False
+        return True
+
+    @staticmethod
+    def _stored_integer_values(data: Any) -> npt.NDArray[Any]:
+        # Implicit sparse zeros are exact in any dtype, so only the stored
+        # values need checking. Sum duplicate entries first, since that sum
+        # is the value the model sees.
+        if scipy.sparse.issparse(data):
+            csr = data.tocsr()
+            if not csr.has_canonical_format:
+                csr = csr.copy()
+                csr.sum_duplicates()
+            return np.asarray(csr.data)
+        return np.asarray(data)
+
+    def allocate(self, x: npt.NDArray[Any] | scipy.sparse.spmatrix | None = None) -> None:
+        # The synthetic rows mix background and instance values, so their dtype must hold both: an
+        # integer background would otherwise truncate the values of a float instance, while
+        # np.result_type(int64, float64) is float64, which rounds integers above 2**53. Promote
+        # only when a 64-bit integer value present would actually round, so ordinary mixed
+        # inputs keep the result dtype models expect and sparse inputs stay sparse. Where
+        # promotion is needed, extended precision holds every 64-bit integer and every float64
+        # exactly (a 64-bit mantissa); on platforms where longdouble is no wider than float64,
+        # fall back to object, which holds both exactly, rather than silently rounding.
+        if x is None:
+            dtype = np.dtype(self.data.data.dtype)
+        else:
+            dtype = np.result_type(self.data.data.dtype, x.dtype)
+            inputs = ((self.data.data, np.dtype(self.data.data.dtype)), (x, np.dtype(x.dtype)))
+            needs_wider = (
+                dtype.kind in "fc"
+                and np.finfo(dtype).nmant < 63
+                and any(
+                    d.kind in "iu"
+                    and d.itemsize == 8
+                    and not self._exactly_representable(self._stored_integer_values(data), dtype)
+                    for data, d in inputs
+                )
+            )
+            if needs_wider:
+                wider = np.clongdouble if dtype.kind == "c" else np.longdouble
+                dtype = np.dtype(wider) if np.finfo(wider).nmant >= 63 else np.dtype(object)
+        if scipy.sparse.issparse(self.data.data) and dtype == np.dtype(object):
+            # scipy sparse matrices do not support object dtype, so the synthetic rows are dense
+            # in this case, which now requires integer values float64 cannot represent on a
+            # platform without wider float; the alternative is rounding the values the model
+            # is evaluated on
+            self.synth_data = np.tile(self.data.data.toarray(), (self.nsamples, 1)).astype(object, copy=False)
+        elif scipy.sparse.issparse(self.data.data):
             # We tile the sparse matrix in csr format but convert it to lil
             # for performance when adding samples
             shape = self.data.data.shape
@@ -628,7 +715,7 @@ class KernelExplainer(Explainer):
             rows = data_rows * self.nsamples
             shape = rows, data_cols
             if nnz == 0:
-                self.synth_data = scipy.sparse.csr_matrix(shape, dtype=self.data.data.dtype).tolil()
+                self.synth_data = scipy.sparse.csr_matrix(shape, dtype=dtype).tolil()
             else:
                 data = self.data.data.data
                 indices = self.data.data.indices
@@ -640,11 +727,11 @@ class KernelExplainer(Explainer):
                     new_indptrs.append(indptr_wo_last + (i * last_indptr_idx))
                 new_indptrs.append(indptr + ((self.nsamples - 1) * last_indptr_idx))
                 new_indptr = np.concatenate(new_indptrs)
-                new_data = np.tile(data, self.nsamples)
+                new_data = np.tile(data, self.nsamples).astype(dtype, copy=False)
                 new_indices = np.tile(indices, self.nsamples)
                 self.synth_data = scipy.sparse.csr_matrix((new_data, new_indices, new_indptr), shape=shape).tolil()
         else:
-            self.synth_data = np.tile(self.data.data, (self.nsamples, 1))
+            self.synth_data = np.tile(self.data.data, (self.nsamples, 1)).astype(dtype, copy=False)
 
         self.maskMatrix = np.zeros((self.nsamples, self.M))
         self.kernelWeights = np.zeros(self.nsamples)
@@ -663,18 +750,38 @@ class KernelExplainer(Explainer):
         w: float,
     ) -> None:
         offset = self.nsamplesAdded * self.N
+
+        def assign(columns: Any, values: Any) -> None:
+            synth_dtype = np.dtype(self.synth_data.dtype)
+            if (
+                scipy.sparse.issparse(self.synth_data)
+                and synth_dtype.kind in "fc"
+                and np.finfo(synth_dtype).nmant >= 63
+            ):
+                # Assigning an array into a sparse matrix goes through float64 and would round
+                # the large integers the extended-precision buffer exists to preserve; scalar
+                # assignment does not
+                if scipy.sparse.issparse(values):
+                    values = values.toarray()
+                values = np.asarray(values).ravel().astype(synth_dtype, copy=False)
+                for row in range(self.N):
+                    for column, value in zip(columns, values, strict=True):
+                        self.synth_data[offset + row, column] = value
+            else:
+                self.synth_data[offset : offset + self.N, columns] = values
+
         if isinstance(self.varyingFeatureGroups, (list,)):
             for j in range(self.M):
                 for k in self.varyingFeatureGroups[j]:
                     if m[j] == 1.0:
-                        self.synth_data[offset : offset + self.N, k] = x[0, k]
+                        assign([k], x[0, k])
         else:
             # for non-jagged numpy array we can significantly boost performance
             mask = m == 1.0
             groups = self.varyingFeatureGroups[mask]
             if len(groups.shape) == 2:
                 for group in groups:
-                    self.synth_data[offset : offset + self.N, group] = x[0, group]
+                    assign(group, x[0, group])
             else:
                 # further performance optimization in case each group has a single feature
                 evaluation_data = x[0, groups]
@@ -682,7 +789,7 @@ class KernelExplainer(Explainer):
                 # is all sparse, make evaluation data dense
                 if scipy.sparse.issparse(x) and not scipy.sparse.issparse(self.synth_data):
                     evaluation_data = evaluation_data.toarray()
-                self.synth_data[offset : offset + self.N, groups] = evaluation_data
+                assign(groups, evaluation_data)
         self.maskMatrix[self.nsamplesAdded, :] = m
         self.kernelWeights[self.nsamplesAdded] = w
         self.nsamplesAdded += 1
