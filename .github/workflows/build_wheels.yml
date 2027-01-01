@@ -292,6 +292,16 @@ jobs:
           name: sdist_files
           path: dist
 
+      - name: Check distribution filenames against the release tag
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          for file in dist/*; do
+            if [[ "$file" != "dist/shap-$version-"*.whl && "$file" != "dist/shap-$version.tar.gz" ]]; then
+              echo "::error::$file does not match release $version"
+              exit 1
+            fi
+          done
+
       - name: Publish package to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
 
