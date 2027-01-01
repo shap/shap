@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import time
+from collections import deque
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -17,6 +18,74 @@ from ..utils.transformers import is_transformers_lm
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+def _missing_label_kind(name: Any) -> str | None:
+    """Classify missing column labels, which do not compare equal to themselves."""
+    if name is None:
+        return "none"
+    if name is pd.NA:
+        return "pd.NA"
+    if name is pd.NaT:
+        return "NaT"
+    if isinstance(name, (float, np.floating)) and np.isnan(name):
+        return "nan"
+    return None
+
+
+def _labels_match(left: Any, right: Any) -> bool:
+    """Whether two column labels denote the same feature.
+
+    Compares by value, so numerically equal labels of different types match
+    (0 and 0.0, as in pandas), while distinct missing labels (None versus
+    NaN) do not, and booleans never match numbers. Labels whose equality
+    is not a plain bool never match.
+    """
+    left_missing = _missing_label_kind(left)
+    right_missing = _missing_label_kind(right)
+    if left_missing is not None or right_missing is not None:
+        return left_missing is not None and left_missing == right_missing
+    # bool is an int subclass, but keep boolean labels distinct from numbers
+    if isinstance(left, (bool, np.bool_)) != isinstance(right, (bool, np.bool_)):
+        return False
+    try:
+        result = left == right
+    except Exception:
+        return False
+    return bool(result) if isinstance(result, (bool, np.bool_)) else False
+
+
+def _aligned_column_order(input_names: list, background_names: list) -> list[int] | None:
+    """Positions reordering input columns to background order, or None.
+
+    Returns None when the input columns are not the same multiset of labels
+    as the background columns. Duplicate labels match occurrence by
+    occurrence, so the frame width never changes.
+    """
+    if len(input_names) != len(background_names):
+        return None
+    if all(type(x) in (str, int) for x in (*input_names, *background_names)):
+        # Linear path for plain str/int labels, which covers typical wide
+        # frames. Other label types keep the scan below so matching
+        # behaviour is unchanged.
+        queues: dict = {}
+        for pos, name in enumerate(input_names):
+            queues.setdefault(name, deque()).append(pos)
+        order = []
+        for name in background_names:
+            if not queues.get(name):
+                return None
+            order.append(queues[name].popleft())
+        return order
+    unused = list(range(len(input_names)))
+    order = []
+    for name in background_names:
+        match = next((pos for pos in unused if _labels_match(input_names[pos], name)), None)
+        if match is None:
+            return None
+        unused.remove(match)
+        order.append(match)
+    return order
 
 
 class Explainer(Serializable):
@@ -318,6 +387,11 @@ class Explainer(Serializable):
         Note this default version could be an abstract method that is implemented by each algorithm-specific
         subclass of Explainer. Descriptions of each subclasses' __call__ arguments
         are available in their respective doc-strings.
+
+        If a DataFrame input has the same columns as the background data in a
+        different order, it is aligned to the background order, so the returned
+        Explanation's feature axis (values, data and feature_names) follows
+        the background order rather than the caller's column order.
         """
         # if max_evals == "auto":
         #     self._brute_force_fallback
@@ -346,6 +420,16 @@ class Explainer(Serializable):
 
             # convert DataFrames to numpy arrays
             if isinstance(args[i], pd.DataFrame):
+                # If the background data had named columns, align the input
+                # columns to that order; otherwise values would be matched
+                # to features positionally and explained as a different row.
+                background_names = getattr(self.masker, "feature_names", None)
+                if background_names is not None and not callable(background_names):
+                    background_names = list(background_names)
+                    input_names = list(args[i].columns)
+                    order = _aligned_column_order(input_names, background_names)
+                    if order is not None and order != list(range(len(input_names))):
+                        args[i] = args[i].iloc[:, order]
                 feature_names[i] = list(args[i].columns)  # type: ignore[call-overload, index]
                 args[i] = args[i].to_numpy()  # type: ignore[index]
 
