@@ -11,7 +11,7 @@ def test_explainer_to_permutationexplainer():
     X_train, X_test, y_train, _ = sklearn.model_selection.train_test_split(
         *shap.datasets.adult(), test_size=0.1, random_state=0
     )
-    lr = sklearn.linear_model.LogisticRegression(solver="liblinear")
+    lr = sklearn.linear_model.LogisticRegression(solver="newton-cholesky")
     lr.fit(X_train, y_train)
 
     explainer = shap.Explainer(lr.predict_proba, masker=X_train)

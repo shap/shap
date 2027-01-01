@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 import scipy.sparse
 import sklearn
+import sklearn.calibration
 from conftest import compare_numpy_outputs_against_baseline
 
 import shap
@@ -39,8 +40,8 @@ def test_front_page_model_agnostic():
     X_train, X_test, Y_train, _ = sklearn.model_selection.train_test_split(
         *shap.datasets.iris(), test_size=0.1, random_state=0
     )
-    svm = sklearn.svm.SVC(kernel="rbf", probability=True)
-    svm.fit(X_train, Y_train)
+    svm = sklearn.calibration.CalibratedClassifierCV(sklearn.svm.SVC(kernel="rbf"), ensemble=False)
+    svm.fit(X_train.values, Y_train)
 
     # use Kernel SHAP to explain test set predictions
     explainer = shap.KernelExplainer(svm.predict_proba, X_train, nsamples=100, link="logit")
@@ -60,8 +61,8 @@ def test_front_page_model_agnostic_rank():
     X_train, X_test, Y_train, _ = sklearn.model_selection.train_test_split(
         *shap.datasets.iris(), test_size=0.1, random_state=0
     )
-    svm = sklearn.svm.SVC(kernel="rbf", probability=True)
-    svm.fit(X_train, Y_train)
+    svm = sklearn.calibration.CalibratedClassifierCV(sklearn.svm.SVC(kernel="rbf"), ensemble=False)
+    svm.fit(X_train.values, Y_train)
 
     # use Kernel SHAP to explain test set predictions
     explainer = shap.KernelExplainer(svm.predict_proba, X_train, nsamples=100, link="logit", l1_reg="rank(3)")
@@ -80,8 +81,8 @@ def test_kernel_shap_with_call_method():
     X_train, X_test, Y_train, _ = sklearn.model_selection.train_test_split(
         *shap.datasets.iris(), test_size=0.1, random_state=0
     )
-    svm = sklearn.svm.SVC(kernel="rbf", probability=True)
-    svm.fit(X_train, Y_train)
+    svm = sklearn.calibration.CalibratedClassifierCV(sklearn.svm.SVC(kernel="rbf"), ensemble=False)
+    svm.fit(X_train.values, Y_train)
 
     # use Kernel SHAP to explain test set predictions
     explainer = shap.KernelExplainer(svm.predict_proba, X_train, nsamples=100, link="logit")
@@ -90,7 +91,7 @@ def test_kernel_shap_with_call_method():
     # plot the SHAP values for the Versicolour output of the first instance
     shap.force_plot(shap_values[0, :, 1])
 
-    outputs = svm.predict_proba(X_test)
+    outputs = svm.predict_proba(X_test.values)
     # Call sigm since we use logit link
     np.testing.assert_allclose(sigm(shap_values.values.sum(1) + explainer.expected_value), outputs)
 
