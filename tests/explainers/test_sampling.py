@@ -52,3 +52,21 @@ def test_front_page_model_agnostic():
     # use Kernel SHAP to explain test set predictions
     explainer = shap.SamplingExplainer(svm.predict_proba, X_train, nsamples=100)
     explainer.shap_values(X_test)
+
+
+def test_weighted_kmeans_background():
+    # shap.kmeans returns a weighted background; the background rows must be sampled according
+    # to these weights, otherwise the estimates are taken against the wrong expected value.
+    rng = np.random.RandomState(0)
+    X = np.vstack([rng.normal(0, 0.1, size=(90, 3)), rng.normal(10, 0.1, size=(10, 3))])
+    background = shap.kmeans(X, 2)
+    coef = np.array([1.0, -2.0, 3.0])
+    x = np.full((1, 3), 2.0)
+
+    np.random.seed(0)
+    explainer = shap.SamplingExplainer(lambda Z: Z @ coef, background)
+    shap_values = explainer.shap_values(x, nsamples=30000)
+
+    # for a linear model, phi_i = coef_i * (x_i - E_w[background_i])
+    expected = coef * (x[0] - background.weights @ background.data)
+    np.testing.assert_allclose(shap_values[0], expected, atol=0.15)
