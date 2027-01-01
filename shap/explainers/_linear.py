@@ -99,6 +99,7 @@ class LinearExplainer(Explainer):
     M: int
     valid_inds: npt.NDArray[np.intp]
     avg_proj: npt.NDArray[np.floating[Any]]
+    _std_group_proj: npt.NDArray[np.floating[Any]]
     mean_transformed: npt.NDArray[np.floating[Any]]
     x_transform: npt.NDArray[np.floating[Any]]
 
@@ -238,11 +239,13 @@ class LinearExplainer(Explainer):
             self.cov = self.cov[:, self.valid_inds][self.valid_inds, :]
             self.coef = self.coef[self.valid_inds]
 
-            # group perfectly redundant variables together
+            feature_stds = np.sqrt(np.diag(self.cov))
             self.avg_proj, sum_proj = duplicate_components(self.cov)
-            self.cov = np.matmul(np.matmul(self.avg_proj, self.cov), self.avg_proj.T)
-            self.mean = np.matmul(self.avg_proj, self.mean)
-            self.coef = np.matmul(sum_proj, self.coef)
+            self._std_group_proj = self.avg_proj / feature_stds
+            coef_std_group_proj = sum_proj * feature_stds
+            self.cov = np.matmul(np.matmul(self._std_group_proj, self.cov), self._std_group_proj.T)
+            self.mean = np.matmul(self._std_group_proj, self.mean)
+            self.coef = np.matmul(coef_std_group_proj, self.coef)
 
             # if we still have some multi-collinearity present then we just add regularization...
             e, _ = np.linalg.eig(self.cov)
@@ -393,7 +396,8 @@ class LinearExplainer(Explainer):
                     "Only feature_perturbation = 'interventional' is supported for sparse data"
                 )
             phi = (
-                np.matmul(np.matmul(X[:, self.valid_inds], self.avg_proj.T), self.x_transform.T) - self.mean_transformed
+                np.matmul(np.matmul(X[:, self.valid_inds], self._std_group_proj.T), self.x_transform.T)
+                - self.mean_transformed
             )
             phi = np.matmul(phi, self.avg_proj)
 
@@ -466,7 +470,8 @@ class LinearExplainer(Explainer):
                     "Only feature_perturbation = 'interventional' is supported for sparse data"
                 )
             phi = (
-                np.matmul(np.matmul(X[:, self.valid_inds], self.avg_proj.T), self.x_transform.T) - self.mean_transformed
+                np.matmul(np.matmul(X[:, self.valid_inds], self._std_group_proj.T), self.x_transform.T)
+                - self.mean_transformed
             )
             phi = np.matmul(phi, self.avg_proj)
 
