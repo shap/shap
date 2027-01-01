@@ -297,6 +297,21 @@ def test_tf_deep_multi_inputs_multi_outputs():
     )
 
 
+def test_tf_deep_ranked_outputs_max_abs():
+    """The outputs with the largest absolute values are explained, largest first."""
+    tf = pytest.importorskip("tensorflow")
+
+    # a linear model with the outputs 1, -5 and 3 for x = 1
+    model = tf.keras.Sequential([tf.keras.layers.Input(shape=(1,)), tf.keras.layers.Dense(3)])
+    model.layers[0].set_weights([np.array([[1.0, -5.0, 3.0]]), np.zeros(3)])
+    x = np.ones((1, 1), dtype=np.float32)
+
+    explainer = shap.DeepExplainer(model, np.zeros_like(x))
+    values, indexes = explainer.shap_values(x, ranked_outputs=2, output_rank_order="max_abs", check_additivity=False)
+    np.testing.assert_array_equal(indexes, [[1, 2]])
+    np.testing.assert_allclose(values, [[[-5.0, 3.0]]], atol=1e-5)
+
+
 #######################
 # Torch related tests #
 #######################
