@@ -1,5 +1,8 @@
 """This file contains tests for the bar plot."""
 
+from unittest.mock import patch
+
+import matplotlib.axes
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -24,6 +27,30 @@ def test_input_shap_values_type(unsupported_inputs):
     )
     with pytest.raises(TypeError, match=emsg):
         shap.plots.bar(unsupported_inputs, show=False)
+
+
+def test_bar_passes_only_tick_positions_to_set_yticks(explainer):
+    """Regression test for https://github.com/shap/shap/issues/3673.
+
+    Before matplotlib 3.5.0, ``Axes.set_yticks`` accepts neither tick labels nor
+    text properties such as ``fontsize``, so only positions may be passed to it.
+    """
+    shap_values = explainer(explainer.data)
+
+    calls = []
+    real_set_yticks = matplotlib.axes.Axes.set_yticks
+
+    def capturing_set_yticks(self, *args, **kwargs):
+        calls.append((args, kwargs))
+        return real_set_yticks(self, *args, **kwargs)
+
+    with patch.object(matplotlib.axes.Axes, "set_yticks", capturing_set_yticks):
+        shap.plots.bar(shap_values, show=False)
+
+    assert calls
+    for args, kwargs in calls:
+        assert len(args) == 1, "matplotlib < 3.5 only accepts tick positions"
+        assert set(kwargs) <= {"minor"}
 
 
 def test_input_shap_values_type_2():
