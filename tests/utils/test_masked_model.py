@@ -58,10 +58,10 @@ def test_empty_first_batch_wraparound_carry():
 
     The one intentional divergence: with an unweighted non-identity link the
     carried value now passes through the trailing vectorized link application,
-    so logit turns the carried 0.0 into ``logit(0) = -inf`` where numba left
-    the raw 0.0. Both are garbage (the batch never produced an output); this
-    pins the flavor of garbage so a change is deliberate. Unreachable from
-    MaskedModel, whose first mask always evaluates every row.
+    so logit turns the carried 0.0 into the clipped ``logit(0)`` where numba
+    left the raw 0.0. Both are garbage (the batch never produced an output);
+    this pins the flavor of garbage so a change is deliberate. Unreachable
+    from MaskedModel, whose first mask always evaluates every row.
     """
     batch_positions = np.array([0, 0, 2], dtype=np.int64)
     varying_rows = np.array([[False, False], [True, True]])
@@ -78,11 +78,8 @@ def test_empty_first_batch_wraparound_carry():
 
     averaged_outs = np.zeros(2)
     last_outs = np.zeros(2)
-    with np.errstate(divide="ignore"):
-        _build_fixed_output(
-            averaged_outs, last_outs, outputs, batch_positions, varying_rows, num_varying_rows, logit, None
-        )
-    assert averaged_outs[0] == -np.inf  # numba left the raw 0.0 here
+    _build_fixed_output(averaged_outs, last_outs, outputs, batch_positions, varying_rows, num_varying_rows, logit, None)
+    assert averaged_outs[0] == logit(0.0)  # numba left the raw 0.0 here
     assert np.isfinite(averaged_outs[1])
 
 
