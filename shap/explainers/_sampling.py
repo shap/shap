@@ -40,6 +40,16 @@ class SamplingExplainer(KernelExplainer):
         KernelExplainer, this data can be the whole training set, even if that is a large set. This
         is because SamplingExplainer only samples from this background dataset.
 
+    nsamples : "auto" or int
+        The number of samples to use when explaining an instance (passed to
+        ``__call__``/``shap_values``). When more than one feature varies, an
+        integer value must be at least ``2 * num_varying_features`` (each
+        varying feature needs at least one pair of samples); smaller or
+        non-integer values raise ``ValueError``. ``"auto"`` uses
+        ``1000 * num_varying_features``. The ``__call__`` default
+        (``nsamples=None``) uses ``max(2000, 2 * num_varying_features)`` so
+        it always satisfies the minimum.
+
     """
 
     def __init__(
@@ -62,7 +72,7 @@ class SamplingExplainer(KernelExplainer):
         self,
         X: npt.NDArray[Any] | pd.DataFrame,
         y: Any = None,
-        nsamples: int = 2000,
+        nsamples: int | None = None,
     ) -> Explanation:
         if isinstance(X, pd.DataFrame):
             feature_names = list(X.columns)
@@ -126,8 +136,25 @@ class SamplingExplainer(KernelExplainer):
         else:
             # pick a reasonable number of samples if the user didn't specify how many they wanted
             self.nsamples = kwargs.get("nsamples", "auto")
-            if self.nsamples == "auto":
+            if self.nsamples is None:
+                # __call__ default budget: keep the historical 2000, but
+                # never below the 2-per-varying-feature minimum below.
+                self.nsamples = max(2000, 2 * self.M)
+            elif isinstance(self.nsamples, str) and self.nsamples == "auto":
                 self.nsamples = 1000 * self.M
+
+            # Each varying feature needs at least 2 samples (one pair) in
+            # round 1, otherwise its estimate is silently NaN.
+            if (
+                isinstance(self.nsamples, bool)
+                or not isinstance(self.nsamples, (int, np.integer))
+                or self.nsamples < 2 * self.M
+            ):
+                emsg = (
+                    f"nsamples must be 'auto' or an integer of at least "
+                    f"2 * num_varying_features = {2 * self.M}, got {self.nsamples!r}!"
+                )
+                raise ValueError(emsg)
 
             min_samples_per_feature = kwargs.get("min_samples_per_feature", 100)
             round1_samples = self.nsamples
