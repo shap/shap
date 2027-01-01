@@ -9,6 +9,37 @@ import shap
 from . import common
 
 
+def test_error_history_tracks_only_varying_features(monkeypatch):
+    background = np.zeros((1, 100))
+    row = np.zeros_like(background)
+    row[0, [17, 86]] = [2, 3]
+
+    def model(data):
+        interaction = data[:, 17] * data[:, 86]
+        return np.column_stack((interaction, -2 * interaction))
+
+    explainer = shap.PermutationExplainer(model, background, seed=42)
+    allocations = []
+
+    def record_allocation(func):
+        def allocate(shape, *args, **kwargs):
+            if isinstance(shape, tuple) and len(shape) == 3 and shape[0] == 40:
+                allocations.append(shape)
+            return func(shape, *args, **kwargs)
+
+        return allocate
+
+    monkeypatch.setattr(np, "empty", record_allocation(np.empty))
+    monkeypatch.setattr(np, "zeros", record_allocation(np.zeros))
+    result = explainer(row, max_evals=100, error_bounds=True, silent=True)
+    assert isinstance(result, shap.Explanation)
+    expected = np.zeros((1, 100, 2))
+    expected[0, [17, 86]] = [3, -6]
+    np.testing.assert_array_equal(result.values, expected)
+    np.testing.assert_array_equal(result.error_std, np.abs(expected))
+    assert (40, 100, 2) not in allocations
+
+
 def test_exact_second_order():
     """This tests that the Perumtation explain gives exact answers for second order functions."""
     rs = np.random.RandomState(42)
