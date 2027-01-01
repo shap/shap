@@ -110,3 +110,32 @@ def test_bar_raises_error_for_empty_explanation(explainer):
     shap_values = explainer(explainer.data)
     with pytest.raises(ValueError, match="The passed Explanation is empty"):
         shap.plots.bar(shap_values[0:0], show=False)
+
+
+def test_bar_shows_matching_data_values_after_merging_clustered_features():
+    """The data value in each label must belong to that feature, also when other features were merged."""
+    exp = shap.Explanation(
+        np.array([2.0, 1.5, 5.0, 0.1]), data=np.array([10.0, 20.0, 30.0, 40.0]), feature_names=list("abcd")
+    )
+    # a and b are redundant, so with max_display=3 they are combined into a single bar
+    clustering = np.array([[0, 1, 0.1, 2], [2, 4, 0.9, 3], [3, 5, 1.0, 4]])
+    ax = shap.plots.bar(exp, clustering=clustering, max_display=3, show=False)
+
+    assert [label.get_text() for label in ax.get_yticklabels()][:3] == ["30 = c", "a + b", "40 = d"]
+    plt.close()
+
+
+def test_bar_with_cohorts_and_clustering_merges_features_once():
+    """Clustered features that must be merged to fit max_display are merged once for all cohorts."""
+    # b and c are redundant, so with max_display=3 they are combined into a single bar
+    clustering = np.array([[1, 2, 0.1, 2], [0, 4, 0.9, 3], [3, 5, 1.0, 4]])
+    cohorts = {
+        "first": shap.Explanation(np.array([8.0, 3.0, 2.0, 0.5]), feature_names=list("abcd")),
+        "second": shap.Explanation(np.array([4.0, 1.0, 6.0, 0.25]), feature_names=list("abcd")),
+    }
+    ax = shap.plots.bar(cohorts, clustering=clustering, max_display=3, show=False)
+
+    assert [label.get_text() for label in ax.get_yticklabels()][:3] == ["a", "b + c", "d"]
+    widths = [[bar.get_width() for bar in container] for container in ax.containers]
+    np.testing.assert_allclose(widths, [[8.0, 5.0, 0.5], [4.0, 7.0, 0.25]])
+    plt.close()
