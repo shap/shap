@@ -494,9 +494,7 @@ def nhanesi(display: bool = False, n_points: int | None = None) -> tuple[pd.Data
         y = shap.utils.sample(y, n_points, random_state=0)
 
     if display:
-        X_display = X.copy()
-        # X_display["sex_isFemale"] = ["Female" if v else "Male" for v in X["sex_isFemale"]]
-        return X_display, np.array(y)
+        X = X.assign(sex_isFemale=X["sex_isFemale"].map({True: "Female", False: "Male"}))
     return X, np.array(y)
 
 

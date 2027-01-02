@@ -1,5 +1,8 @@
 """This file contains tests for the `shap.datasets` module."""
 
+import io
+
+import pandas as pd
 import pytest
 
 import shap
@@ -146,3 +149,19 @@ def test_rank():
     assert y2.shape == (768,)
     assert q1.shape == (201,)
     assert q2.shape == (50,)
+
+
+@pytest.mark.parametrize("n_points", [None, 2])
+def test_nhanesi_display(n_points, monkeypatch):
+    data = shap.datasets
+    csvs = {
+        "NHANESI_X.csv": ",sex_isFemale,age\n1,False,40\n2,True,50\n3,False,60\n",
+        "NHANESI_y.csv": ",y\n1,10\n2,20\n3,30\n",
+    }
+    monkeypatch.setattr(data, "cache", lambda url: io.StringIO(csvs[url.rsplit("/", 1)[-1]]))
+    raw, raw_y = data.nhanesi(n_points=n_points)
+    displayed, displayed_y = data.nhanesi(display=True, n_points=n_points)
+    assert raw["sex_isFemale"].dtype == bool
+    assert displayed["sex_isFemale"].tolist() == raw["sex_isFemale"].map({True: "Female", False: "Male"}).tolist()
+    pd.testing.assert_series_equal(raw["age"], displayed["age"])
+    assert displayed_y.tolist() == raw_y.tolist() == [10 * i for i in raw.index]
