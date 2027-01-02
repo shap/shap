@@ -495,7 +495,7 @@ def test_lightgbm_linear_tree_dump_raises():
 def test_dictionary_model_with_sklearn_tree():
     """A dictionary model can hold sklearn trees, not only trees that are dictionaries."""
     X = np.random.RandomState(0).normal(size=(200, 3))
-    model = sklearn.tree.DecisionTreeRegressor(max_depth=3).fit(X, X[:, 0] + X[:, 1])
+    model = sklearn.tree.DecisionTreeRegressor(max_depth=3, random_state=0).fit(X, X[:, 0] + X[:, 1])
 
     explainer = shap.TreeExplainer({"trees": [model.tree_]}, X[:20])
     np.testing.assert_allclose(explainer.shap_values(X[:5]), shap.TreeExplainer(model, X[:20]).shap_values(X[:5]))
