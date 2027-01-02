@@ -35,13 +35,14 @@ def group_difference(
 
     """
     # Compute confidence bounds for the group difference value
-    vs = []
+    vs = np.full((200, *shap_values.shape[1:]), np.nan)
     gmean = group_mask.mean()
-    for _ in range(200):
+    for i in range(len(vs)):
         r = np.random.rand(shap_values.shape[0]) > gmean
-        vs.append(shap_values[r].mean(0) - shap_values[~r].mean(0))
-    vs_ = np.array(vs)
-    xerr = np.vstack([np.percentile(vs_, 95, axis=0), np.percentile(vs_, 5, axis=0)])
+        # A small group can end up empty by chance. It has no mean, so leave that draw as NaN and ignore it below.
+        if r.any() and not r.all():
+            vs[i] = shap_values[r].mean(0) - shap_values[~r].mean(0)
+    xerr = np.vstack([np.nanpercentile(vs, 95, axis=0), np.nanpercentile(vs, 5, axis=0)])
 
     # See if we were passed a single model output vector and not a matrix of SHAP values
     if len(shap_values.shape) == 1:
