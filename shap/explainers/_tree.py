@@ -1205,6 +1205,7 @@ class TreeEnsemble:
                 self.tree_output = model["tree_output"]
             if "base_offset" in model:
                 self.base_offset = model["base_offset"]
+            _raise_if_lightgbm_linear_trees([t for t in model["trees"] if "tree_structure" in t])
             self.trees = [SingleTree(t, data=data, data_missing=data_missing) for t in model["trees"]]
         elif isinstance(model, list) and isinstance(model[0], SingleTree):  # old-style direct-load format
             self.trees = model
@@ -1586,7 +1587,6 @@ class TreeEnsemble:
             self.model_type = "gpboost"
             self.original_model = model
             tree_info = self.original_model.dump_model()["tree_info"]
-            _raise_if_lightgbm_linear_trees(tree_info)
             if _lightgbm_reads_zero_as_missing(tree_info):
                 self.missing_value = np.float32(0.0)
             try:

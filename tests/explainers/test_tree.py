@@ -478,6 +478,30 @@ def test_lightgbm_linear_tree_raises(model_type, use_data):
         shap.TreeExplainer(model, X[:20] if use_data else None)
 
 
+def test_lightgbm_linear_tree_dump_raises():
+    """The trees of ``dump_model`` can also be passed directly."""
+    lightgbm = pytest.importorskip("lightgbm")
+
+    X = np.random.RandomState(0).normal(size=(200, 3))
+    model = lightgbm.LGBMRegressor(n_estimators=5, linear_tree=True, verbose=-1).fit(X, X[:, 0] + X[:, 1])
+
+    with pytest.raises(NotImplementedError, match="linear_tree=True"):
+        shap.TreeExplainer({"trees": model.booster_.dump_model()["tree_info"]}, X[:20])
+
+
+def test_lightgbm_linear_tree_model_agnostic():
+    """The explainer recommended by the error message must not select TreeExplainer again."""
+    lightgbm = pytest.importorskip("lightgbm")
+
+    X = np.random.RandomState(0).normal(size=(200, 3))
+    model = lightgbm.LGBMClassifier(n_estimators=5, linear_tree=True, verbose=-1).fit(X, X[:, 0] + X[:, 1] > 0)
+
+    explainer = shap.Explainer(model.predict_proba, X[:20])
+    assert not isinstance(explainer, shap.TreeExplainer)
+    explanation = explainer(X[:5])
+    np.testing.assert_allclose(explanation.values.sum(1) + explanation.base_values, model.predict_proba(X[:5]))
+
+
 def _common_lightgbm_nonsklearn_api(dataset, params, validation):
     import lightgbm
     from sklearn.model_selection import train_test_split
