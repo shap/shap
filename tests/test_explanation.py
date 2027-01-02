@@ -262,6 +262,47 @@ def test_cohorts_generation_with_one_feature():
     assert len(cohorts.cohorts) == 3
 
 
+@pytest.mark.parametrize("feature_names", [None, ["years", "constant"]])
+def test_auto_cohorts_with_dataframe(feature_names):
+    """Automatic cohorts should preserve the rows and index of a DataFrame."""
+    data = pd.DataFrame({"age": [25, 62, 24, 65], "constant": [1] * 4}, index=[11, 21, 31, 41])
+    values = np.array([[0.0, 0.0], [2.0, 0.0], [0.0, 0.0], [2.0, 0.0]])
+    exp = shap.Explanation(values=values, data=data, feature_names=feature_names)
+
+    cohorts = exp.cohorts(2).cohorts
+
+    expected_feature = "age" if feature_names is None else "years"
+    assert all(name.startswith(f"{expected_feature} ") for name in cohorts)
+    by_index = {tuple(c.data.index): c for c in cohorts.values()}
+    assert set(by_index) == {(11, 31), (21, 41)}
+    for indices, positions in [((11, 31), [0, 2]), ((21, 41), [1, 3])]:
+        cohort = by_index[indices]
+        pd.testing.assert_frame_equal(cohort.data, data.iloc[positions])
+        np.testing.assert_array_equal(cohort.values, values[positions])
+
+
+def test_auto_cohorts_without_feature_names():
+    data = np.array([[0.0], [1.0], [2.0], [3.0]])
+    exp = shap.Explanation(values=data, data=data)
+
+    groups = exp.cohorts(2).cohorts
+    assert len(groups) == 2
+    assert all(name.startswith("Feature 0 ") for name in groups)
+
+
+@pytest.mark.parametrize("missing_value", [0.0, 2.0])
+def test_auto_cohorts_follow_tree_for_missing_values(missing_value):
+    # The tree can route the missing sample to either side of the split.
+    data = np.array([[0.0], [np.nan], [4.0], [5.0]])
+    values = np.array([[0.0], [missing_value], [2.0], [2.0]])
+    exp = shap.Explanation(values=values, data=data, feature_names=["x"])
+
+    groups = exp.cohorts(2).cohorts
+    missing_group = next(group for group in groups.values() if np.isnan(group.data).any())
+    assert len(groups) == 2
+    assert np.all(missing_group.values == missing_value)
+
+
 def test_explanation_slices_pandas_data():
     """Indexing must slice DataFrame data the same way as the values (GH #5330)."""
     df = pd.DataFrame({"a": [10, 20, 30], "b": [1, 2, 3]})
