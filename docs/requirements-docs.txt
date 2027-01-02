@@ -30,7 +30,7 @@ decorator==5.2.1
     # via ipython
 defusedxml==0.7.1
     # via nbconvert
-docutils==0.22.4
+docutils==0.23.1
     # via
     #   myst-parser
     #   nbsphinx
