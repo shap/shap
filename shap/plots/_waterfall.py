@@ -9,6 +9,28 @@ from ._labels import labels
 from ._style import get_style
 
 
+def _distinct_tick_pair(value: float, xmin: float, xmax: float) -> list[float]:
+    """Return two distinct tick positions at ``value`` within ``[xmin, xmax]``.
+
+    Matplotlib 3.3+ collapses duplicate tick positions, which overwrites one of
+    the paired top-axis labels (``E[f(X)]`` / ``= ...`` or ``f(x)`` / ``= ...``).
+    Scaling the offset by the positive axis span avoids negative offsets when
+    ``xmax <= 0``, and falling back to ``np.nextafter`` keeps the pair distinct
+    when ``abs(value)`` is too large for a ``1e-8`` step to register in float64.
+    """
+    lo, hi = (xmin, xmax) if xmin <= xmax else (xmax, xmin)
+    span = hi - lo
+    offset = min(1e-8, span * 1e-10) if span > 0 else 1e-8
+    second = value + offset
+    if second == value:
+        second = float(np.nextafter(value, np.inf))
+    if second > hi:
+        second = value - offset
+        if second == value:
+            second = float(np.nextafter(value, -np.inf))
+    return [value, second]
+
+
 # TODO: If we make a JS version of this plot then we could let users click on a bar and then see the dependence
 # plot that is associated with that feature get overlaid on the plot...it would quickly allow users to answer
 # why a feature is pushing down or up. Perhaps the best way to do this would be with an ICE plot hanging off
@@ -320,10 +342,7 @@ def waterfall(shap_values, max_display=10, show=True):
     xmin, xmax = ax.get_xlim()
     ax2 = ax.twiny()
     ax2.set_xlim(xmin, xmax)
-    ax2.set_xticks(
-        [base_values, base_values + min(1e-8, xmax * 1e-10)]
-    )  # The 1e-8 is so matplotlib 3.3 doesn't try and collapse the ticks
-    # However, for very small values, 1e-8 is disruptively large, so xmax * 1e-10 is used instead
+    ax2.set_xticks(_distinct_tick_pair(base_values, xmin, xmax))
     ax2.set_xticklabels(["\n$E[f(X)]$", "\n$ = " + format_value(base_values, "%0.03f") + "$"], fontsize=12, ha="left")
     ax2.spines["right"].set_visible(False)
     ax2.spines["top"].set_visible(False)
@@ -332,10 +351,7 @@ def waterfall(shap_values, max_display=10, show=True):
     # draw the f(x) tick mark
     ax3 = ax2.twiny()
     ax3.set_xlim(xmin, xmax)
-    ax3.set_xticks(
-        [base_values + values.sum(), base_values + values.sum() + min(1e-8, xmax * 1e-10)]
-    )  # The 1e-8 is so matplotlib 3.3 doesn't try and collapse the ticks
-    # However, for very small values, 1e-8 is disruptively large, so xmax * 1e-10 is used instead
+    ax3.set_xticks(_distinct_tick_pair(float(fx), xmin, xmax))
     ax3.set_xticklabels(["$f(x)$", "$ = " + format_value(fx, "%0.03f") + "$"], fontsize=12, ha="left")
     tick_labels = ax3.xaxis.get_majorticklabels()
     tick_labels[0].set_transform(

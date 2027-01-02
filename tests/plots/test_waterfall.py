@@ -118,3 +118,50 @@ def test_waterfall_plot_for_data_with_number_columns():
     explainer = shap.Explainer(f, med)
     shap_values = explainer(X)
     shap.plots.waterfall(shap_values[0], show=False)
+
+
+@pytest.mark.parametrize(
+    ("base_value", "values"),
+    [
+        pytest.param(-3.0, np.array([-0.5, 0.2, -0.3]), id="negative-log-odds"),
+        pytest.param(-1e12, np.array([-10.0, 5.0, -2.0]), id="large-negative-base"),
+        pytest.param(1e12, np.array([10.0, -5.0, 2.0]), id="large-positive-base"),
+        pytest.param(2e8, np.array([1.0, -0.5, 0.2]), id="medium-large-positive-base"),
+        pytest.param(-1.0, np.array([0.0, 0.0, 0.0]), id="negative-zero-shap-values"),
+        pytest.param(1e-12, np.array([1e-13, -5e-14, 2e-14]), id="tiny-positive-values"),
+    ],
+)
+def test_waterfall_top_axis_ticks_distinct_and_aligned(base_value, values):
+    """Top-axis E[f(X)] and f(x) ticks must stay distinct and keep the main x-limits."""
+    fig = plt.figure()
+    try:
+        exp = shap.Explanation(
+            values=values,
+            base_values=base_value,
+            data=np.array([1.0, 2.0, 3.0]),
+            feature_names=["a", "b", "c"],
+        )
+        shap.plots.waterfall(exp, show=False)
+        fig.canvas.draw()
+
+        main_ax, base_ax, fx_ax = fig.axes
+        main_xlim = main_ax.get_xlim()
+        main_span = main_xlim[1] - main_xlim[0]
+
+        for top_ax, expected_prefix in ((base_ax, "E[f(X)]"), (fx_ax, "f(x)")):
+            assert top_ax.get_xlim() == pytest.approx(main_xlim, rel=0.0, abs=max(main_span * 1e-6, 1e-12))
+
+            ticks = top_ax.get_xticks()
+            assert len(ticks) == 2
+            assert ticks[0] != ticks[1]
+            if ticks[0] < main_xlim[1]:
+                assert ticks[1] > ticks[0]
+            # Keep the duplicate-avoidance offset negligible compared to the axis span.
+            assert abs(ticks[1] - ticks[0]) <= max(main_span * 1e-3, 1e-8)
+
+            labels = [tick.get_text() for tick in top_ax.get_xticklabels()]
+            assert len(labels) == 2
+            assert expected_prefix in labels[0]
+            assert "=" in labels[1]
+    finally:
+        plt.close(fig)
