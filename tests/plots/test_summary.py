@@ -166,7 +166,6 @@ def test_summary_binary_multiclass(background):
 @pytest.mark.mpl_image_compare
 def test_summary_multiclass_explanation():
     """Check summary plot with multiclass model with explanation as input."""
-    xgboost = pytest.importorskip("xgboost")
     n_samples = 100
     n_features = 5
     n_classes = 3
@@ -174,7 +173,7 @@ def test_summary_multiclass_explanation():
     X = np.random.randn(n_samples, n_features)
     y = np.random.randint(0, n_classes, n_samples)
     feature_names = [f"Feature {i + 1}" for i in range(n_features)]
-    model = xgboost.XGBClassifier(n_estimators=10, random_state=0, tree_method="exact", base_score=0.5).fit(X, y)
+    model = sklearn.ensemble.RandomForestClassifier(n_estimators=10, max_depth=3, random_state=0).fit(X, y)
     explainer = shap.TreeExplainer(model)
     shap_values = explainer(X)
     fig = plt.figure()

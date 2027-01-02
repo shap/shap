@@ -66,8 +66,7 @@ def __decision_plot_matplotlib(
         plt.axhline(y=i, color=y_demarc_color, lw=0.5, dashes=(1, 5), zorder=-1)
 
     # initialize highlighting
-    linestyle = np.array("-", dtype=object)
-    linestyle = np.repeat(linestyle, cumsum.shape[0])
+    linestyle = np.repeat(np.array("-", dtype=object), cumsum.shape[0])
     linewidth = np.repeat(1, cumsum.shape[0])
     if highlight is not None:
         linestyle[highlight] = "-."
@@ -523,14 +522,11 @@ def decision(
             # Expand [0, 1] limits a little for a visual margin
             xlim = (-0.02, 1.02)
     elif create_xlim:
-        xmin: float = min((cumsum.min(), base_value))
-        xmax: float = max((cumsum.max(), base_value))
+        # use Python floats so that low-precision inputs (e.g. float16) cannot overflow
+        center = float(base_value)
         # create a symmetric axis around base_value
-        n, m = (base_value - xmin), (xmax - base_value)
-        if n > m:
-            xlim = (base_value - n, base_value + m)
-        else:
-            xlim = (base_value - m, base_value + m)
+        interval = max(abs(center - float(cumsum.min())), abs(float(cumsum.max()) - center))
+        xlim = (center - interval, center + interval)
         # Adjust xlim to include a little visual margin.
         e = (xlim[1] - xlim[0]) * 0.02
         xlim = (xlim[0] - e, xlim[1] + e)

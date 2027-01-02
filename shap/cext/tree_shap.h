@@ -26,7 +26,6 @@ typedef tfloat (* transform_f)(const tfloat margin, const tfloat y);
 namespace FEATURE_DEPENDENCE {
     const unsigned independent = 0;
     const unsigned tree_path_dependent = 1;
-    const unsigned global_path_dependent = 2;
 }
 
 struct TreeEnsemble {
@@ -75,31 +74,6 @@ struct TreeEnsemble {
 
     bool is_leaf(unsigned pos)const {
         return children_left[pos] < 0;
-    }
-
-    void allocate(unsigned tree_limit_in, unsigned max_nodes_in, unsigned num_outputs_in) {
-        tree_limit = tree_limit_in;
-        max_nodes = max_nodes_in;
-        num_outputs = num_outputs_in;
-        children_left = new int[tree_limit * max_nodes];
-        children_right = new int[tree_limit * max_nodes];
-        children_default = new int[tree_limit * max_nodes];
-        features = new int[tree_limit * max_nodes];
-        thresholds = new tfloat[tree_limit * max_nodes];
-        threshold_types = new int[tree_limit * max_nodes];
-        values = new tfloat[tree_limit * max_nodes * num_outputs];
-        node_sample_weights = new tfloat[tree_limit * max_nodes];
-    }
-
-    void free() {
-        delete[] children_left;
-        delete[] children_right;
-        delete[] children_default;
-        delete[] features;
-        delete[] thresholds;
-        delete[] threshold_types;
-        delete[] values;
-        delete[] node_sample_weights;
     }
 };
 
@@ -178,9 +152,13 @@ inline transform_f get_transform(unsigned model_transform) {
     return transform;
 }
 
-inline bool category_in_threshold(float threshold, float category) {
-    int category_flag = (1 << (int(category) - 1));
-    return (int(threshold) & category_flag) != 0;
+inline bool category_in_threshold(tfloat threshold, tfloat category) {
+    // The threshold is the sum of 2^(c - 1) over the split's categories c (category 0 adds 0.5),
+    // so doubling it gives a mask with bit c set for each category c.
+    if (!(category >= 0 && category < 53)) return false; // also for NaN
+    if (!(threshold < std::ldexp(1.0, 52))) return false;
+    unsigned long long category_flag = 1ull << int(category);
+    return ((unsigned long long)(threshold * 2) & category_flag) != 0;
 }
 
 inline tfloat *tree_predict(unsigned i, const TreeEnsemble &trees, const tfloat *x, const bool *x_missing) {
@@ -301,7 +279,9 @@ inline void tree_saabas(tfloat *out, const TreeEnsemble &tree, const Explanation
         const unsigned feature = tree.features[curr_node];
         if (data.X_missing[feature]) {
             next_node = tree.children_default[curr_node];
-        } else if (data.X[feature] <= tree.thresholds[curr_node]) {
+        } else if (tree.threshold_types[curr_node] == 0 && data.X[feature] <= tree.thresholds[curr_node]) {
+            next_node = tree.children_left[curr_node];
+        } else if (tree.threshold_types[curr_node] == 1 && category_in_threshold(tree.thresholds[curr_node], data.X[feature])) {
             next_node = tree.children_left[curr_node];
         } else {
             next_node = tree.children_right[curr_node];
@@ -564,173 +544,21 @@ inline void tree_shap(const TreeEnsemble& tree, const ExplanationDataset &data,
 }
 
 
-inline unsigned build_merged_tree_recursive(TreeEnsemble &out_tree, const TreeEnsemble &trees,
-                                     const tfloat *data, const bool *data_missing, int *data_inds,
-                                     const unsigned num_background_data_inds, unsigned num_data_inds,
-                                     unsigned M, unsigned row = 0, unsigned i = 0, unsigned pos = 0,
-                                     tfloat *leaf_value = NULL) {
-    //tfloat new_leaf_value[trees.num_outputs];
-    tfloat *new_leaf_value = (tfloat *) alloca(sizeof(tfloat) * trees.num_outputs); // allocate on the stack
-    unsigned row_offset = row * trees.max_nodes;
-
-    // we have hit a terminal leaf!!!
-    if (trees.children_left[row_offset + i] < 0 && row + 1 == trees.tree_limit) {
-
-        // create the leaf node
-        const tfloat *vals = trees.values + (row * trees.max_nodes + i) * trees.num_outputs;
-        if (leaf_value == NULL) {
-            for (unsigned j = 0; j < trees.num_outputs; ++j) {
-                out_tree.values[pos * trees.num_outputs + j] = vals[j];
-            }
-        } else {
-            for (unsigned j = 0; j < trees.num_outputs; ++j) {
-                out_tree.values[pos * trees.num_outputs + j] = leaf_value[j] + vals[j];
-            }
-        }
-        out_tree.children_left[pos] = -1;
-        out_tree.children_right[pos] = -1;
-        out_tree.children_default[pos] = -1;
-        out_tree.features[pos] = -1;
-        out_tree.thresholds[pos] = 0;
-        out_tree.node_sample_weights[pos] = num_background_data_inds;
-
-        return pos;
-    }
-
-    // we hit an intermediate leaf (so just add the value to our accumulator and move to the next tree)
-    if (trees.children_left[row_offset + i] < 0) {
-
-        // accumulate the value of this original leaf so it will land on all eventual terminal leaves
-        const tfloat *vals = trees.values + (row * trees.max_nodes + i) * trees.num_outputs;
-        if (leaf_value == NULL) {
-            for (unsigned j = 0; j < trees.num_outputs; ++j) {
-                new_leaf_value[j] = vals[j];
-            }
-        } else {
-            for (unsigned j = 0; j < trees.num_outputs; ++j) {
-                new_leaf_value[j] = leaf_value[j] + vals[j];
-            }
-        }
-        leaf_value = new_leaf_value;
-
-        // move forward to the next tree
-        row += 1;
-        row_offset += trees.max_nodes;
-        i = 0;
-    }
-
-    // split the data inds by this node's threshold
-    const tfloat t = trees.thresholds[row_offset + i];
-    const int f = trees.features[row_offset + i];
-    const bool right_default = trees.children_default[row_offset + i] == trees.children_right[row_offset + i];
-    int low_ptr = 0;
-    int high_ptr = num_data_inds - 1;
-    unsigned num_left_background_data_inds = 0;
-    int low_data_ind;
-    while (low_ptr <= high_ptr) {
-        low_data_ind = data_inds[low_ptr];
-        const int data_ind = std::abs(low_data_ind) * M + f;
-        const bool is_missing = data_missing[data_ind];
-        if ((!is_missing && data[data_ind] > t) || (right_default && is_missing)) {
-            data_inds[low_ptr] = data_inds[high_ptr];
-            data_inds[high_ptr] = low_data_ind;
-            high_ptr -= 1;
-        } else {
-            if (low_data_ind >= 0) ++num_left_background_data_inds; // negative data_inds are not background samples
-            low_ptr += 1;
-        }
-    }
-    int *left_data_inds = data_inds;
-    const unsigned num_left_data_inds = low_ptr;
-    int *right_data_inds = data_inds + low_ptr;
-    const unsigned num_right_data_inds = num_data_inds - num_left_data_inds;
-    const unsigned num_right_background_data_inds = num_background_data_inds - num_left_background_data_inds;
-
-    // all the data went right, so we skip creating this node and just recurse right
-    if (num_left_data_inds == 0) {
-        return build_merged_tree_recursive(
-            out_tree, trees, data, data_missing, data_inds,
-            num_background_data_inds, num_data_inds, M, row,
-            trees.children_right[row_offset + i], pos, leaf_value
-        );
-
-    // all the data went left, so we skip creating this node and just recurse left
-    } else if (num_right_data_inds == 0) {
-        return build_merged_tree_recursive(
-            out_tree, trees, data, data_missing, data_inds,
-            num_background_data_inds, num_data_inds, M, row,
-            trees.children_left[row_offset + i], pos, leaf_value
-        );
-
-    // data went both ways so we create this node and recurse down both paths
-    } else {
-
-        // build the left subtree
-        const unsigned new_pos = build_merged_tree_recursive(
-            out_tree, trees, data, data_missing, left_data_inds,
-            num_left_background_data_inds, num_left_data_inds, M, row,
-            trees.children_left[row_offset + i], pos + 1, leaf_value
-        );
-
-        // fill in the data for this node
-        out_tree.children_left[pos] = pos + 1;
-        out_tree.children_right[pos] = new_pos + 1;
-        if (trees.children_left[row_offset + i] == trees.children_default[row_offset + i]) {
-            out_tree.children_default[pos] = pos + 1;
-        } else {
-            out_tree.children_default[pos] = new_pos + 1;
-        }
-
-        out_tree.features[pos] = trees.features[row_offset + i];
-        out_tree.thresholds[pos] = trees.thresholds[row_offset + i];
-        out_tree.node_sample_weights[pos] = num_background_data_inds;
-
-        // build the right subtree
-        return build_merged_tree_recursive(
-            out_tree, trees, data, data_missing, right_data_inds,
-            num_right_background_data_inds, num_right_data_inds, M, row,
-            trees.children_right[row_offset + i], new_pos + 1, leaf_value
-        );
-    }
-}
-
-
-inline void build_merged_tree(TreeEnsemble &out_tree, const ExplanationDataset &data, const TreeEnsemble &trees) {
-
-    // create a joint data matrix from both X and R matrices
-    tfloat *joined_data = new tfloat[(data.num_X + data.num_R) * data.M];
-    std::copy(data.X, data.X + data.num_X * data.M, joined_data);
-    std::copy(data.R, data.R + data.num_R * data.M, joined_data + data.num_X * data.M);
-    bool *joined_data_missing = new bool[(data.num_X + data.num_R) * data.M];
-    std::copy(data.X_missing, data.X_missing + data.num_X * data.M, joined_data_missing);
-    std::copy(data.R_missing, data.R_missing + data.num_R * data.M, joined_data_missing + data.num_X * data.M);
-
-    // create an starting array of data indexes we will recursively sort
-    int *data_inds = new int[data.num_X + data.num_R];
-    for (unsigned i = 0; i < data.num_X; ++i) data_inds[i] = i;
-    for (unsigned i = data.num_X; i < data.num_X + data.num_R; ++i) {
-        data_inds[i] = -i; // a negative index means it won't be recorded as a background sample
-    }
-
-    build_merged_tree_recursive(
-        out_tree, trees, joined_data, joined_data_missing, data_inds, data.num_R,
-        data.num_X + data.num_R, data.M
-    );
-
-    delete[] joined_data;
-    delete[] joined_data_missing;
-    delete[] data_inds;
-}
-
-
 // Independent Tree SHAP functions below here
 // ------------------------------------------
 struct Node {
-    short cl, cr, cd, pnode; // uint_16
+    int cl, cr, cd, pnode; // was int16; node indices can exceed 2^15 - 1, see GH#3486
     long feat, pfeat;
-    float thres, value;
-    char from_flag;
+    tfloat thres; // was float; rounding sent some values to the wrong child
+    float value;
+    char from_flag, thres_type;
 };
+
+// Whether a value that is not missing goes to the right child of the node (see tree_predict).
+inline bool goes_right(const Node &node, tfloat value) {
+    if (node.thres_type == 1) return !category_in_threshold(node.thres, value);
+    return value > node.thres;
+}
 
 #define FROM_NEITHER 0
 #define FROM_X_NOT_R 1
@@ -764,17 +592,16 @@ inline void tree_shap_indep(const unsigned max_depth, const unsigned num_feats,
 //     }
     int ns_ctr = 0;
     std::fill_n(feat_hist, num_feats, 0);
-    short node = 0, cl, cr, cd, pnode;
+    int node = 0, cl, cr, cd, pnode;
     long feat, pfeat = -1;
-    short next_xnode = -1, next_rnode = -1;
-    short next_node = -1, from_child = -1;
-    float thres, pos_x = 0, neg_x = 0, pos_r = 0, neg_r = 0;
+    int next_xnode = -1, next_rnode = -1;
+    int next_node = -1, from_child = -1;
+    float pos_x = 0, neg_x = 0, pos_r = 0, neg_r = 0;
     char from_flag;
     unsigned M = 0, N = 0;
 
     Node curr_node = mytree[node];
     feat = curr_node.feat;
-    thres = curr_node.thres;
     cl = curr_node.cl;
     cr = curr_node.cr;
     cd = curr_node.cd;
@@ -793,17 +620,17 @@ inline void tree_shap_indep(const unsigned max_depth, const unsigned num_feats,
 
     if (x_missing[feat]) {
         next_xnode = cd;
-    } else if (x[feat] > thres) {
+    } else if (goes_right(curr_node, x[feat])) {
         next_xnode = cr;
-    } else if (x[feat] <= thres) {
+    } else {
         next_xnode = cl;
     }
 
     if (r_missing[feat]) {
         next_rnode = cd;
-    } else if (r[feat] > thres) {
+    } else if (goes_right(curr_node, r[feat])) {
         next_rnode = cr;
-    } else if (r[feat] <= thres) {
+    } else {
         next_rnode = cl;
     }
 
@@ -837,7 +664,6 @@ inline void tree_shap_indep(const unsigned max_depth, const unsigned num_feats,
         node = next_node;
         curr_node = mytree[node];
         feat = curr_node.feat;
-        thres = curr_node.thres;
         cl = curr_node.cl;
         cr = curr_node.cr;
         cd = curr_node.cd;
@@ -900,8 +726,8 @@ inline void tree_shap_indep(const unsigned max_depth, const unsigned num_feats,
             continue;
         }
 
-        const bool x_right = x[feat] > thres;
-        const bool r_right = r[feat] > thres;
+        const bool x_right = goes_right(curr_node, x[feat]);
+        const bool r_right = goes_right(curr_node, r[feat]);
 
         if (x_missing[feat]) {
             next_xnode = cd;
@@ -1161,6 +987,7 @@ inline void dense_independent(const TreeEnsemble& trees, const ExplanationDatase
             }
 
             node_tree[j].thres = trees.thresholds[en_ind];
+            node_tree[j].thres_type = trees.threshold_types[en_ind];
             node_tree[j].feat = trees.features[en_ind];
         }
     }
@@ -1407,52 +1234,14 @@ inline void dense_tree_interactions_path_dependent(const TreeEnsemble& trees, co
     delete[] unique_features;
 }
 
-/**
- * This runs Tree SHAP with a global path conditional dependence assumption.
- *
- * By first merging all the trees in a tree ensemble into an equivalent single tree
- * this method allows arbitrary marginal transformations and also ensures that all the
- * evaluations of the model are consistent with some training data point.
- */
-inline void dense_global_path_dependent(const TreeEnsemble& trees, const ExplanationDataset &data,
-                                 tfloat *out_contribs, tfloat transform(const tfloat, const tfloat)) {
-
-    // allocate space for our new merged tree (we save enough room to totally split all samples if need be)
-    TreeEnsemble merged_tree;
-    merged_tree.allocate(1, (data.num_X + data.num_R) * 2, trees.num_outputs);
-
-    // collapse the ensemble of trees into a single tree that has the same behavior
-    // for all the X and R samples in the dataset
-    build_merged_tree(merged_tree, data, trees);
-
-    // compute the expected value and depth of the new merged tree
-    compute_expectations(merged_tree);
-
-    // explain each sample using our new merged tree
-    ExplanationDataset instance;
-    tfloat *instance_out_contribs;
-    for (unsigned i = 0; i < data.num_X; ++i) {
-        instance_out_contribs = out_contribs + i * (data.M + 1) * trees.num_outputs;
-        data.get_x_instance(instance, i);
-
-        // since we now just have a single merged tree we can just use the tree_path_dependent algorithm
-        tree_shap(merged_tree, instance, instance_out_contribs, 0, 0);
-
-        // apply the base offset to the bias term
-        for (unsigned j = 0; j < trees.num_outputs; ++j) {
-            instance_out_contribs[data.M * trees.num_outputs + j] += trees.base_offset[j];
-        }
-    }
-
-    merged_tree.free();
-}
-
+#include "quadrature_tree_shap.h"
+#include "interventional_tree_shap.h"
 
 /**
  * The main method for computing Tree SHAP on models using dense data.
  */
 inline void dense_tree_shap(const TreeEnsemble& trees, const ExplanationDataset &data, tfloat *out_contribs,
-                     const int feature_dependence, unsigned model_transform, bool interactions) {
+                     const int feature_dependence, unsigned model_transform, bool interactions, bool enable_experimental = false) {
 
     // see what transform (if any) we have
     transform_f transform = get_transform(model_transform);
@@ -1462,18 +1251,19 @@ inline void dense_tree_shap(const TreeEnsemble& trees, const ExplanationDataset 
         case FEATURE_DEPENDENCE::independent:
             if (interactions) {
                 std::cerr << "FEATURE_DEPENDENCE::independent does not support interactions!\n";
+            } else if (enable_experimental) {
+                shap_interventional::Explain(trees, data, out_contribs, transform);
             } else dense_independent(trees, data, out_contribs, transform);
             return;
 
         case FEATURE_DEPENDENCE::tree_path_dependent:
+            if (enable_experimental) {
+                if (interactions) shap_quadrature::Explain<true>(trees, data, out_contribs);
+                else shap_quadrature::Explain<false>(trees, data, out_contribs);
+                return;
+            }
             if (interactions) dense_tree_interactions_path_dependent(trees, data, out_contribs, transform);
             else dense_tree_path_dependent(trees, data, out_contribs, transform);
-            return;
-
-        case FEATURE_DEPENDENCE::global_path_dependent:
-            if (interactions) {
-                std::cerr << "FEATURE_DEPENDENCE::global_path_dependent does not support interactions!\n";
-            } else dense_global_path_dependent(trees, data, out_contribs, transform);
             return;
     }
 }
