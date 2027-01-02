@@ -1947,6 +1947,11 @@ class TreeEnsemble:
         """
         if isinstance(X, pd.DataFrame):
             X = _pandas_categories_to_codes(self, X)
+        elif isinstance(X, pd.Series) and (
+            np.any(self.threshold_types > 0)
+            or (self.model_type == "lightgbm" and self.original_model.pandas_categorical)
+        ):
+            raise NotImplementedError("Please give X as a pandas DataFrame, e.g. X.iloc[[0]] instead of X.iloc[0].")
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
