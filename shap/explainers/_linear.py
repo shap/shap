@@ -5,6 +5,7 @@ from typing import Any, Literal
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+from scipy.linalg import solve_triangular
 from scipy.sparse import issparse
 from tqdm.auto import tqdm
 
@@ -249,9 +250,15 @@ class LinearExplainer(Explainer):
             if e.min() < 1e-7:
                 self.cov = self.cov + np.eye(self.cov.shape[0]) * 1e-6  # type: ignore[assignment]
 
-            mean_transform, x_transform = self._estimate_transforms(nsamples)
-            self.mean_transformed = np.matmul(mean_transform, self.mean)
-            self.x_transform = x_transform
+            # ...which has no effect next to features with a large variance, so we also make sure that the
+            # correlation matrix is positive definite
+            std = np.sqrt(np.diag(self.cov))
+            min_eig = np.linalg.eigvalsh(self.cov / np.outer(std, std)).min()
+            if min_eig < 1e-12:
+                self.cov = self.cov + np.diag(std**2) * (1e-9 - min(min_eig, 0))
+
+            self.x_transform = self._estimate_transform(nsamples)
+            self.mean_transformed = np.matmul(self.x_transform, self.mean)
         elif self.feature_perturbation == "interventional":
             if nsamples != 1000:
                 warnings.warn("Setting nsamples has no effect when feature_perturbation = 'interventional'!")
@@ -260,71 +267,34 @@ class LinearExplainer(Explainer):
                 "Unknown type of feature_perturbation provided: " + self.feature_perturbation
             )
 
-    def _estimate_transforms(
-        self, nsamples: int
-    ) -> tuple[npt.NDArray[np.floating[Any]], npt.NDArray[np.floating[Any]]]:
-        """Uses block matrix inversion identities to quickly estimate transforms.
+    def _estimate_transform(self, nsamples: int) -> npt.NDArray[np.floating[Any]]:
+        """Uses Cholesky factorizations to quickly estimate the transform.
 
         After a bit of matrix math we can isolate a transform matrix (# features x # features)
         that is independent of any sample we are explaining. It is the result of averaging over
         all feature permutations, but we just use a fixed number of samples to estimate the value.
 
-        TODO: Do a brute force enumeration when # feature subsets is less than nsamples. This could
-              happen through a recursive method that uses the same block matrix inversion as below.
+        For a single permutation, let ``L`` be the Cholesky factor of the permuted covariance. The
+        rows of ``inv(L)`` turn the centered features into uncorrelated variables ``z``, where ``z[j]``
+        only depends on the first ``j + 1`` features. The model is ``(coef @ L) @ z`` in terms of these
+        variables, so revealing the feature at position ``j`` changes the conditional expectation of
+        the model output by ``(coef @ L)[j] * z[j]``.
+
+        TODO: Do a brute force enumeration when # feature subsets is less than nsamples.
         """
         M = len(self.coef)
 
-        mean_transform = np.zeros((M, M))
-        x_transform = np.zeros((M, M))
+        transform = np.zeros((M, M))
+        identity = np.eye(M)
         inds = np.arange(M, dtype=int)
         for _ in tqdm(range(nsamples), "Estimating transforms"):
             np.random.shuffle(inds)
-            cov_inv_SiSi = np.zeros((0, 0))
-            cov_Si = np.zeros((M, 0))
-            for j in range(M):
-                i = inds[j]
+            grid = np.ix_(inds, inds)
+            L = np.linalg.cholesky(self.cov[grid])
+            L_inv = solve_triangular(L, identity, lower=True)
+            transform[grid] += np.matmul(self.coef[inds], L)[:, None] * L_inv
 
-                # use the last Si as the new S
-                cov_S = cov_Si
-                cov_inv_SS = cov_inv_SiSi
-
-                # get the new cov_Si
-                cov_Si = self.cov[:, inds[: j + 1]]  # type: ignore[assignment]
-
-                # compute the new cov_inv_SiSi from cov_inv_SS
-                d = cov_Si[i, :-1].T
-                t = np.matmul(cov_inv_SS, d)
-                Z = self.cov[i, i]
-                u = Z - np.matmul(t.T, d)
-                cov_inv_SiSi = np.zeros((j + 1, j + 1))
-                if j > 0:
-                    cov_inv_SiSi[:-1, :-1] = cov_inv_SS + np.outer(t, t) / u
-                    cov_inv_SiSi[:-1, -1] = cov_inv_SiSi[-1, :-1] = -t / u
-                cov_inv_SiSi[-1, -1] = 1 / u
-
-                # + coef @ (Q(bar(Sui)) - Q(bar(S)))
-                mean_transform[i, i] += self.coef[i]
-
-                # + coef @ R(Sui)
-                coef_R_Si = np.matmul(self.coef[inds[j + 1 :]], np.matmul(cov_Si, cov_inv_SiSi)[inds[j + 1 :]])
-                mean_transform[i, inds[: j + 1]] += coef_R_Si
-
-                # - coef @ R(S)
-                coef_R_S = np.matmul(self.coef[inds[j:]], np.matmul(cov_S, cov_inv_SS)[inds[j:]])
-                mean_transform[i, inds[:j]] -= coef_R_S
-
-                # - coef @ (Q(Sui) - Q(S))
-                x_transform[i, i] += self.coef[i]
-
-                # + coef @ R(Sui)
-                x_transform[i, inds[: j + 1]] += coef_R_Si
-
-                # - coef @ R(S)
-                x_transform[i, inds[:j]] -= coef_R_S
-
-        mean_transform /= nsamples
-        x_transform /= nsamples
-        return mean_transform, x_transform
+        return transform / nsamples
 
     @staticmethod
     def _parse_model(model: Any) -> tuple[Any, Any]:
