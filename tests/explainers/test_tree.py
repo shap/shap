@@ -2143,6 +2143,22 @@ def test_xgboost_dart_regression():
     assert np.allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X), atol=1e-4)
 
 
+def test_xgboost_dart_dropped_trees_interventional():
+    """The dart booster scales the output of each tree once dropout is used."""
+    xgboost = pytest.importorskip("xgboost")
+
+    rs = np.random.RandomState(0)
+    X = rs.rand(100, 5)
+    y = X[:, 0] + X[:, 1] * X[:, 2]
+    model = xgboost.XGBRegressor(booster="dart", rate_drop=0.5, n_estimators=10, max_depth=3, random_state=0)
+    model.fit(X, y)
+
+    explainer = shap.TreeExplainer(model, X[:20])
+    shap_values = explainer.shap_values(X, check_additivity=False)
+    np.testing.assert_allclose(explainer.expected_value, model.predict(X[:20]).mean(), atol=1e-5)
+    np.testing.assert_allclose(shap_values.sum(1) + explainer.expected_value, model.predict(X), atol=1e-5)
+
+
 def test_feature_perturbation_refactoring():
     X, y = sklearn.datasets.make_regression(n_samples=100, n_features=10, random_state=0)
     model = sklearn.ensemble.RandomForestRegressor().fit(X, y)

@@ -2517,8 +2517,11 @@ class XGBTreeModelLoader:
 
         # darts booster does not have the standard format.
         # Therefore we need to unpack the gbtree key.
+        # The weights of trees trained with dropout are next to that key, or in the model since XGBoost 3.4.
+        weight_drop = booster.get("weight_drop")
         if "gbtree" in booster and "model" not in booster:
             booster = booster["gbtree"]
+        weight_drop = booster["model"].get("weight_drop", weight_drop)
         # Check the input model doesn't have vector-leaf
         if booster["model"].get("iteration_indptr", None) is not None:
             # iteration_indptr was introduced in 2.0.
@@ -2628,6 +2631,8 @@ class XGBTreeModelLoader:
             # XGBoost stores split condition and leaf weight in the same field.
             split_cond = np.asarray(tree["split_conditions"], dtype=np.float32)
             leaf_weight = np.where(is_leaf, split_cond, 0.0)
+            if weight_drop is not None:
+                leaf_weight = leaf_weight * np.float32(weight_drop[i])
             thresholds = np.where(is_leaf, 0.0, split_cond)
 
             # Xgboost uses < for thresholds where shap uses <= Move the threshold down
