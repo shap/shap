@@ -3,6 +3,7 @@
 import pickle
 
 import numpy as np
+import pytest
 from conftest import compare_numpy_outputs_against_baseline
 from shap._cutils import compute_grey_code_row_values_st
 
@@ -103,6 +104,28 @@ def test_tabular_multi_output_partition_masker():
     return common.test_additivity(
         shap.explainers.ExactExplainer, model.predict_proba, shap.maskers.Partition(data), data
     )
+
+
+@pytest.mark.parametrize("multi_output", [False, True])
+def test_partition_masker_with_logit_link(multi_output):
+    background = np.array([[0.0, 1.0, -1.0], [1.0, 0.5, 0.0], [-0.5, 0.0, 2.0], [0.5, -1.0, 1.0]])
+    rows = np.array([[1.0, 2.0, 0.5], [0.0, -1.0, -2.0]])
+    clustering = np.array([[0.0, 1.0, 0.5, 2.0], [3.0, 2.0, 1.0, 3.0]])
+
+    def model(data):
+        prob = 1 / (1 + np.exp(-data @ np.array([1.0, -0.5, 0.75])))
+        return np.column_stack([1 - prob, prob]) if multi_output else prob
+
+    link = shap.links.logit
+    masker = shap.maskers.Partition(background, clustering=clustering)
+    explanation = shap.ExactExplainer(model, masker, link=link)(rows)
+
+    np.testing.assert_allclose(explanation.base_values[0], link(model(background).mean(0)))
+    np.testing.assert_allclose(explanation.base_values + explanation.values.sum(1), link(model(rows)))
+
+    # the model is additive in logit space, so the clustering must not change the values
+    independent = shap.ExactExplainer(model, shap.maskers.Independent(background), link=link)(rows)
+    np.testing.assert_allclose(explanation.values, independent.values)
 
 
 @compare_numpy_outputs_against_baseline(func_file=__file__)
