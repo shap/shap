@@ -152,6 +152,24 @@ def _lightgbm_reads_zero_as_missing(tree_info: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _raise_if_lightgbm_linear_trees(tree_info: list[dict[str, Any]]) -> None:
+    """Raise an error for models trained with ``linear_tree=True``.
+
+    Their leaves hold a linear model, while shap's own algorithms read one constant per leaf.
+    """
+    for tree in tree_info:
+        node = tree["tree_structure"]
+        while "left_child" in node:
+            node = node["left_child"]
+        # LightGBM writes "leaf_const" to every leaf of a linear tree, and to no other leaf
+        if "leaf_const" in node:
+            raise NotImplementedError(
+                "LightGBM models trained with linear_tree=True are not yet supported by TreeExplainer."
+                " Use shap.Explainer(model.predict_proba, data) to explain class probabilities with"
+                " LGBMClassifier, or shap.Explainer(model.predict, data) for other LightGBM models."
+            )
+
+
 class TreeExplainer(Explainer):
     """Uses Tree SHAP algorithms to explain the output of ensemble tree models.
 
@@ -1552,6 +1570,7 @@ class TreeEnsemble:
             self.original_model = model
             self.num_stacked_models = self.original_model.num_model_per_iteration()
             tree_info = self.original_model.dump_model()["tree_info"]
+            _raise_if_lightgbm_linear_trees(tree_info)
             if _lightgbm_reads_zero_as_missing(tree_info):
                 self.missing_value = np.float32(0.0)
             try:
@@ -1582,6 +1601,7 @@ class TreeEnsemble:
             self.model_type = "lightgbm"
             self.original_model = model.booster_
             tree_info = self.original_model.dump_model()["tree_info"]
+            _raise_if_lightgbm_linear_trees(tree_info)
             if _lightgbm_reads_zero_as_missing(tree_info):
                 self.missing_value = np.float32(0.0)
             try:
@@ -1598,6 +1618,7 @@ class TreeEnsemble:
             self.model_type = "lightgbm"
             self.original_model = model.booster_
             tree_info = self.original_model.dump_model()["tree_info"]
+            _raise_if_lightgbm_linear_trees(tree_info)
             if _lightgbm_reads_zero_as_missing(tree_info):
                 self.missing_value = np.float32(0.0)
             try:
@@ -1613,6 +1634,7 @@ class TreeEnsemble:
             # Two classes can mean one binary margin or two multiclass margins.
             self.num_stacked_models = self.original_model.num_model_per_iteration()
             tree_info = self.original_model.dump_model()["tree_info"]
+            _raise_if_lightgbm_linear_trees(tree_info)
             if _lightgbm_reads_zero_as_missing(tree_info):
                 self.missing_value = np.float32(0.0)
             try:
@@ -2188,6 +2210,7 @@ class SingleTree:
 
         # dictionary output from LightGBM `.dump_model()`
         elif isinstance(tree, dict) and "tree_structure" in tree:
+            _raise_if_lightgbm_linear_trees([tree])
             start = tree["tree_structure"]
             num_parents = tree["num_leaves"] - 1
             num_nodes = 2 * num_parents + 1

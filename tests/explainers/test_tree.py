@@ -455,6 +455,65 @@ def test_lightgbm_nan_interventional_additivity(train_nan):
     )
 
 
+@pytest.mark.parametrize("use_data", [True, False])
+@pytest.mark.parametrize("model_type", ["regressor", "classifier", "ranker", "booster"])
+def test_lightgbm_linear_tree_raises(model_type, use_data):
+    """The leaves of a linear tree are not constant, so reading one value per leaf gives wrong SHAP values."""
+    lightgbm = pytest.importorskip("lightgbm")
+
+    rs = np.random.RandomState(0)
+    X = rs.normal(size=(200, 3))
+    y = X[:, 0] + X[:, 1] * (X[:, 2] > 0)
+    params = {"n_estimators": 5, "linear_tree": True, "verbose": -1}
+    if model_type == "classifier":
+        model = lightgbm.LGBMClassifier(**params).fit(X, y > 0)
+    elif model_type == "ranker":
+        model = lightgbm.LGBMRanker(**params).fit(X, y > 0, group=[100, 100])
+    else:
+        model = lightgbm.LGBMRegressor(**params).fit(X, y)
+        if model_type == "booster":
+            model = model.booster_
+
+    with pytest.raises(NotImplementedError, match="linear_tree=True"):
+        shap.TreeExplainer(model, X[:20] if use_data else None)
+
+
+def test_lightgbm_linear_tree_dump_raises():
+    """The trees of ``dump_model`` can also be passed directly."""
+    lightgbm = pytest.importorskip("lightgbm")
+
+    X = np.random.RandomState(0).normal(size=(200, 3))
+    model = lightgbm.LGBMRegressor(n_estimators=5, linear_tree=True, verbose=-1).fit(X, X[:, 0] + X[:, 1])
+
+    trees = model.booster_.dump_model()["tree_info"]
+    with pytest.raises(NotImplementedError, match="linear_tree=True"):
+        shap.TreeExplainer({"trees": trees}, X[:20])
+    with pytest.raises(NotImplementedError, match="linear_tree=True"):
+        shap.explainers._tree.SingleTree(trees[0])
+
+
+def test_dictionary_model_with_sklearn_tree():
+    """A dictionary model can hold sklearn trees, not only trees that are dictionaries."""
+    X = np.random.RandomState(0).normal(size=(200, 3))
+    model = sklearn.tree.DecisionTreeRegressor(max_depth=3, random_state=0).fit(X, X[:, 0] + X[:, 1])
+
+    explainer = shap.TreeExplainer({"trees": [model.tree_]}, X[:20])
+    np.testing.assert_allclose(explainer.shap_values(X[:5]), shap.TreeExplainer(model, X[:20]).shap_values(X[:5]))
+
+
+def test_lightgbm_linear_tree_model_agnostic():
+    """The explainer recommended by the error message must not select TreeExplainer again."""
+    lightgbm = pytest.importorskip("lightgbm")
+
+    X = np.random.RandomState(0).normal(size=(200, 3))
+    model = lightgbm.LGBMClassifier(n_estimators=5, linear_tree=True, verbose=-1).fit(X, X[:, 0] + X[:, 1] > 0)
+
+    explainer = shap.Explainer(model.predict_proba, X[:20])
+    assert not isinstance(explainer, shap.TreeExplainer)
+    explanation = explainer(X[:5])
+    np.testing.assert_allclose(explanation.values.sum(1) + explanation.base_values, model.predict_proba(X[:5]))
+
+
 def _common_lightgbm_nonsklearn_api(dataset, params, validation):
     import lightgbm
     from sklearn.model_selection import train_test_split
