@@ -88,6 +88,20 @@ def test_opchain_repr():
     assert repr(opchain) == expected_repr
 
 
+def test_calling_an_opchain_twice_leaves_the_first_result_unchanged():
+    """Each call of an OpChain returns its own chain and does not change earlier ones."""
+    mean = shap.utils.OpChain("shap.Explanation").mean
+    by_rows = mean(0)
+    by_columns = mean(1)
+    assert repr(by_rows) == "shap.Explanation.mean(0)"
+    assert repr(by_columns) == "shap.Explanation.mean(1)"
+    assert repr(mean) == "shap.Explanation.mean"
+
+    values = np.array([[1.0, 2.0], [3.0, 5.0]])
+    exp = shap.Explanation(values=values, base_values=np.zeros(2))
+    np.testing.assert_array_equal(by_rows.apply(exp).values, values.mean(0))
+
+
 def test_format_value_empty_string():
     """Tests that format_value() handles empty strings without raising IndexError."""
     # Test with empty string
