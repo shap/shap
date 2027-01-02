@@ -1,3 +1,5 @@
+import colorsys
+
 import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
@@ -6,8 +8,35 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.patches import PathPatch
 from matplotlib.path import Path
 
+# Named color maps as (positive, negative), same as in javascript/visualizers/color-set.js
+NAMED_CMAPS = {
+    "RdBu": ("#FF0D57", "#1E88E5"),
+    "GnPR": ("#18C45D", "#7C52FF"),
+    "CyPU": ("#0099C6", "#990099"),
+    "PkYg": ("#DD4477", "#66AA00"),
+    "DrDb": ("#B82E2E", "#316395"),
+    "LpLb": ("#994499", "#22AA99"),
+    "YlDp": ("#AAAA11", "#6633CC"),
+    "OrId": ("#E67300", "#3E0099"),
+}
 
-def draw_bars(out_value, features, feature_type, width_separators, width_bar):
+
+def brighten(color, k):
+    """Lighten a color like ``hsl(color).brighter(k)`` does in the Javascript force plot."""
+    hue, lightness, saturation = colorsys.rgb_to_hls(*matplotlib.colors.to_rgb(color))
+    return colorsys.hls_to_rgb(hue, min(lightness / 0.7**k, 1), saturation)
+
+
+def get_colors(plot_cmap):
+    """Get the (bar, separator) colors of the positive and of the negative features."""
+    if isinstance(plot_cmap, str):
+        # Unknown names fall back to the default, as in the Javascript force plot
+        plot_cmap = NAMED_CMAPS.get(plot_cmap, NAMED_CMAPS["RdBu"])
+    positive, negative = plot_cmap[:2]
+    return (positive, brighten(positive, 1.45)), (negative, brighten(negative, 1.6))
+
+
+def draw_bars(out_value, features, feature_type, width_separators, width_bar, colors):
     """Draw the bars and separators."""
     rectangle_list = []
     separator_list = []
@@ -21,7 +50,6 @@ def draw_bars(out_value, features, feature_type, width_separators, width_bar):
 
             separator_indent = np.abs(width_separators)
             separator_pos = left_bound
-            colors = ["#FF0D57", "#FFC3D5"]
         else:
             left_bound = pre_val
             right_bound = float(feature_values[0])
@@ -29,7 +57,6 @@ def draw_bars(out_value, features, feature_type, width_separators, width_bar):
 
             separator_indent = -np.abs(width_separators)
             separator_pos = right_bound
-            colors = ["#1E88E5", "#D1E6FA"]
 
         # Create rectangle
         if index == 0:
@@ -77,18 +104,16 @@ def draw_bars(out_value, features, feature_type, width_separators, width_bar):
 
 
 def draw_labels(
-    fig, ax, out_value, features, feature_type, offset_text, total_effect=0, min_perc=0.05, text_rotation=0
+    fig, ax, out_value, features, feature_type, offset_text, colors, total_effect=0, min_perc=0.05, text_rotation=0
 ):
     start_text = out_value
     pre_val = out_value
 
     # Define variables specific to positive and negative effect features
     if feature_type == "positive":
-        colors = ["#FF0D57", "#FFC3D5"]
         alignment = "right"
         sign = 1
     else:
-        colors = ["#1E88E5", "#D1E6FA"]
         alignment = "left"
         sign = -1
 
@@ -180,12 +205,7 @@ def draw_labels(
         ax.set_xlim(lower_lim, box_end)
 
     # Create shading
-    if feature_type == "positive":
-        colors = np.array([(255, 13, 87), (255, 255, 255)]) / 255.0
-    else:
-        colors = np.array([(30, 136, 229), (255, 255, 255)]) / 255.0
-
-    cm = matplotlib.colors.LinearSegmentedColormap.from_list("cm", colors)
+    cm = matplotlib.colors.LinearSegmentedColormap.from_list("cm", [colors[0], "white"])
 
     _, Z2 = np.meshgrid(np.linspace(0, 10), np.linspace(-10, 10))
     im = plt.imshow(
@@ -300,14 +320,14 @@ def draw_base_element(base_value, ax):
     text_out_val.set_bbox(dict(facecolor="white", edgecolor="white"))
 
 
-def draw_higher_lower_element(out_value, offset_text):
-    plt.text(out_value - offset_text, 0.405, "higher", fontsize=13, color="#FF0D57", horizontalalignment="right")
+def draw_higher_lower_element(out_value, offset_text, positive_color, negative_color):
+    plt.text(out_value - offset_text, 0.405, "higher", fontsize=13, color=positive_color, horizontalalignment="right")
 
-    plt.text(out_value + offset_text, 0.405, "lower", fontsize=13, color="#1E88E5", horizontalalignment="left")
+    plt.text(out_value + offset_text, 0.405, "lower", fontsize=13, color=negative_color, horizontalalignment="left")
 
-    plt.text(out_value, 0.4, r"$\leftarrow$", fontsize=13, color="#1E88E5", horizontalalignment="center")
+    plt.text(out_value, 0.4, r"$\leftarrow$", fontsize=13, color=negative_color, horizontalalignment="center")
 
-    plt.text(out_value, 0.425, r"$\rightarrow$", fontsize=13, color="#FF0D57", horizontalalignment="center")
+    plt.text(out_value, 0.425, r"$\rightarrow$", fontsize=13, color=positive_color, horizontalalignment="center")
 
 
 def update_axis_limits(ax, total_pos, pos_features, total_neg, neg_features, base_value, out_value):
@@ -345,6 +365,7 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
     base_value = data["baseValue"]
     out_value = data["outValue"]
     offset_text = (np.abs(total_neg) + np.abs(total_pos)) * 0.04
+    pos_colors, neg_colors = get_colors(data["plot_cmap"])
 
     # Define plots
     fig, ax = plt.subplots(figsize=figsize)
@@ -357,7 +378,9 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
     width_separators = (ax.get_xlim()[1] - ax.get_xlim()[0]) / 200
 
     # Create bar for negative shap values
-    rectangle_list, separator_list = draw_bars(out_value, neg_features, "negative", width_separators, width_bar)
+    rectangle_list, separator_list = draw_bars(
+        out_value, neg_features, "negative", width_separators, width_bar, neg_colors
+    )
     for i in rectangle_list:
         ax.add_patch(i)
 
@@ -365,7 +388,9 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
         ax.add_patch(i)
 
     # Create bar for positive shap values
-    rectangle_list, separator_list = draw_bars(out_value, pos_features, "positive", width_separators, width_bar)
+    rectangle_list, separator_list = draw_bars(
+        out_value, pos_features, "positive", width_separators, width_bar, pos_colors
+    )
     for i in rectangle_list:
         ax.add_patch(i)
 
@@ -381,6 +406,7 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
         neg_features,
         "negative",
         offset_text,
+        neg_colors,
         total_effect,
         min_perc=min_perc,
         text_rotation=text_rotation,
@@ -393,13 +419,14 @@ def draw_additive_plot(data, figsize, show, text_rotation=0, min_perc=0.05):
         pos_features,
         "positive",
         offset_text,
+        pos_colors,
         total_effect,
         min_perc=min_perc,
         text_rotation=text_rotation,
     )
 
     # higher lower legend
-    draw_higher_lower_element(out_value, offset_text)
+    draw_higher_lower_element(out_value, offset_text, pos_colors[0], neg_colors[0])
 
     # Add label for base value
     draw_base_element(base_value, ax)

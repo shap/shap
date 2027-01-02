@@ -3,6 +3,7 @@ from contextlib import nullcontext as does_not_raise
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.colors import to_hex
 from pytest import param
 
 import shap
@@ -117,6 +118,35 @@ def test_force_plot_positive_sign():
         show=False,
     )
     return plt.gcf()
+
+
+@pytest.mark.parametrize(
+    "plot_cmap, positive, negative",
+    [
+        param("RdBu", "#ff0d57", "#1e88e5", id="default"),
+        param("PkYg", "#dd4477", "#66aa00", id="named"),
+        param(["#0c2c5c", "#cf073c"], "#0c2c5c", "#cf073c", id="list"),
+    ],
+)
+def test_force_plot_mpl_uses_plot_cmap(plot_cmap, positive, negative):
+    """The matplotlib force plot should use the colors of plot_cmap (GH #1872)."""
+    fig = shap.force_plot(
+        0,
+        np.array([0.3, 0.2, -0.3, -0.2]),
+        feature_names=["pos_1", "pos_2", "neg_1", "neg_2"],
+        matplotlib=True,
+        show=False,
+        plot_cmap=plot_cmap,
+    )
+    ax = fig.axes[0]
+
+    bar_colors = {to_hex(patch.get_facecolor()) for patch in ax.patches if patch.get_linewidth() == 0}
+    assert bar_colors == {positive, negative}
+
+    text_colors = {text.get_text(): to_hex(text.get_color()) for text in ax.texts}
+    assert text_colors["pos_1"] == text_colors["higher"] == positive
+    assert text_colors["neg_1"] == text_colors["lower"] == negative
+    plt.close(fig)
 
 
 def test_flipud_reverses_clust_order():
