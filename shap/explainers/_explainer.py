@@ -562,7 +562,7 @@ class Explainer(Serializable):
         kwargs = super().load(in_file, instantiate=False)
         with Deserializer(in_file, "shap.Explainer", min_version=0, max_version=0) as s:
             kwargs["model"] = s.load("model", model_loader)
-            if cls.__name__ == "KernelExplainer":
+            if issubclass(cls, explainers.KernelExplainer):
                 kwargs["data"] = s.load("data")
             else:
                 kwargs["masker"] = s.load("masker", masker_loader)
