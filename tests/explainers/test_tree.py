@@ -1907,6 +1907,30 @@ class TestExplainerLightGBM:
         assert isinstance(shap_values, np.ndarray)
         assert (explanation.values == shap_values).all()
 
+    @pytest.mark.parametrize("n_classes", [2, 3])
+    def test_lightgbm_check_additivity(self, n_classes, monkeypatch):
+        """Wrong contributions from LightGBM must not be returned silently (GH #3766)."""
+        lightgbm = pytest.importorskip("lightgbm")
+
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(200, 4))
+        y = rng.integers(0, n_classes, size=200)
+        model = lightgbm.LGBMClassifier(n_estimators=5, verbose=-1).fit(X, y)
+        explainer = shap.TreeExplainer(model)
+        explainer.shap_values(X)
+
+        booster = explainer.model.original_model
+        predict = booster.predict
+
+        def predict_with_wrong_contributions(*args, **kwargs):
+            out = predict(*args, **kwargs)
+            return out + 1 if kwargs.get("pred_contrib") else out
+
+        monkeypatch.setattr(booster, "predict", predict_with_wrong_contributions)
+        with pytest.raises(shap.utils._exceptions.ExplainerError, match="Additivity check failed"):
+            explainer.shap_values(X)
+        explainer.shap_values(X, check_additivity=False)
+
     def test_lightgbm_categorical_split(self):
         # GH 480
         """Checks that shap interaction values are computed without error when the LightGBM model has categorical splits."""
