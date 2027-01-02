@@ -12,7 +12,6 @@ allow_to_fail = [
     Path("api_examples/explainers/GPUTree.ipynb"),
     Path("api_examples/plots/decision_plot.ipynb"),
     Path("benchmarks/others/Benchmark Debug Mode.ipynb"),
-    Path("benchmarks/text/Abstractive Summarization Benchmark Demo.ipynb"),
     Path("benchmarks/text/Text Emotion Multiclass Classification Benchmark Demo.ipynb"),
     Path("genomic_examples/DeepExplainer Genomics Example.ipynb"),
     Path("image_examples/image_captioning/Image Captioning using Azure Cognitive Services.ipynb"),
