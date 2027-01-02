@@ -1205,7 +1205,6 @@ class TreeEnsemble:
                 self.tree_output = model["tree_output"]
             if "base_offset" in model:
                 self.base_offset = model["base_offset"]
-            _raise_if_lightgbm_linear_trees([t for t in model["trees"] if "tree_structure" in t])
             self.trees = [SingleTree(t, data=data, data_missing=data_missing) for t in model["trees"]]
         elif isinstance(model, list) and isinstance(model[0], SingleTree):  # old-style direct-load format
             self.trees = model
@@ -2211,6 +2210,7 @@ class SingleTree:
 
         # dictionary output from LightGBM `.dump_model()`
         elif isinstance(tree, dict) and "tree_structure" in tree:
+            _raise_if_lightgbm_linear_trees([tree])
             start = tree["tree_structure"]
             num_parents = tree["num_leaves"] - 1
             num_nodes = 2 * num_parents + 1
