@@ -654,6 +654,8 @@ class TreeExplainer(Explainer):
                         "See https://github.com/shap/shap/issues/580."
                     )
                     raise ValueError(emsg) from e
+            if check_additivity and self.model.model_output == "raw":
+                model_output_vals = self.model.original_model.predict(X, num_iteration=tree_limit, raw_score=True)
 
         elif self.model.model_type == "catboost":  # thanks to the CatBoost team for implementing this...
             assert not approximate, "approximate=True is not supported for CatBoost models!"
