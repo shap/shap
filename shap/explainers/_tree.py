@@ -203,25 +203,6 @@ def _pandas_categories_to_codes(model: TreeEnsemble, X: pd.DataFrame) -> pd.Data
     return X
 
 
-def _categorical_series_unsupported(model: TreeEnsemble) -> None:
-    """Raise if the values of a pandas Series can be read both as categories and as category codes.
-
-    A Series holds one row without the dtypes of its DataFrame, so it does not tell which of the two a value
-    is. This only matters for a model that was trained on pandas categories that differ from their codes.
-    """
-    train_categories: list[Any] = []
-    if model.model_type == "xgboost":
-        train_categories = list(getattr(model, "category_mappings", {}).values())
-    elif model.model_type == "lightgbm":
-        train_categories = model.original_model.pandas_categorical or []
-    # the categories are None when XGBoost saved them wrongly
-    if any(categories is None or list(categories) != list(range(len(categories))) for categories in train_categories):
-        raise NotImplementedError(
-            "The model was trained on pandas categorical columns, and a pandas Series does not keep the dtypes of"
-            " its columns. Please give this input as a pandas DataFrame, for example X.iloc[[0]] instead of X.iloc[0]."
-        )
-
-
 class TreeExplainer(Explainer):
     """Uses Tree SHAP algorithms to explain the output of ensemble tree models.
 
@@ -1966,8 +1947,6 @@ class TreeEnsemble:
         """
         if isinstance(X, pd.DataFrame):
             X = _pandas_categories_to_codes(self, X)
-        elif isinstance(X, pd.Series):
-            _categorical_series_unsupported(self)
         # convert dataframes (use to_numpy to handle pandas nullable dtypes like Int64/Float64)
         if isinstance(X, (pd.Series, pd.DataFrame)):
             X = X.to_numpy(dtype=self.input_dtype, na_value=np.nan)
