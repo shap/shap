@@ -38,7 +38,6 @@ allow_to_timeout = [
     Path("api_examples/plots/beeswarm.ipynb"),
     Path("api_examples/plots/image.ipynb"),
     Path("api_examples/plots/text.ipynb"),
-    Path("api_examples/plots/waterfall.ipynb"),
     Path("benchmarks/image/Image Multiclass Classification Benchmark Demo.ipynb"),
     Path("benchmarks/tabular/Benchmark XGBoost explanations.ipynb"),
     Path("benchmarks/tabular/Tabular Prediction Benchmark Demo.ipynb"),
