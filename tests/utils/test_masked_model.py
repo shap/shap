@@ -1,9 +1,12 @@
+import warnings
+
 import numpy as np
 import pytest
 from shap._cutils import _init_masks  # type: ignore[attr-defined]
 
+import shap
 from shap.links import identity, logit
-from shap.utils._masked_model import _build_fixed_output
+from shap.utils._masked_model import _build_fixed_output, link_reweighting
 
 
 def test_init_masks():
@@ -135,3 +138,60 @@ def test_build_fixed_output_matches_numpy(output_count, dtype, weighted):
     )
 
     np.testing.assert_allclose(averaged_outs, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    "p",
+    [
+        np.full(3, 0.25),
+        np.full(3, 0.1),  # mean differs by 1 ULP from 0.1 while logit(p) == logit(mean)
+        np.array([0.25]),
+        np.array([0.25, 0.5, 0.75]),
+        np.array([[0.1, 0.25], [0.1, 0.5], [0.1, 0.75]]),
+    ],
+    ids=["constant-0.25", "constant-0.1-ulp", "single-row", "mixed-with-mean", "2d-multi-output"],
+)
+def test_link_reweighting_zero_difference_cases(p):
+    """GH5351: zero link differences at the mean should produce finite positive weights without warnings."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        weights = link_reweighting(p, logit)
+
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert weights.shape == p.shape
+    assert np.all(np.isfinite(weights))
+    assert np.all(weights > 0)
+    np.testing.assert_allclose(np.mean(weights * logit(p), axis=0), logit(np.mean(p, axis=0)))
+
+
+@pytest.mark.parametrize("algorithm", ["exact", "permutation"])
+@pytest.mark.parametrize(
+    "background",
+    [
+        np.zeros((3, 2)),
+        np.zeros((1, 2)),
+        np.array([[0.0, 0.0], [2.5, 0.0], [5.0, 0.0]]),
+    ],
+    ids=["constant-3-rows", "single-row", "mixed-with-mean-row"],
+)
+def test_linearized_logit_explainer_constant_and_mean_background(algorithm, background):
+    """GH5351: Exact and Permutation explainers with linearized logit links stay finite and additive."""
+    samples = np.array([[1.0, 2.0], [2.0, 1.0]])
+
+    def model(x):
+        return 0.25 + 0.05 * x.sum(axis=1)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        explainer = shap.Explainer(model, background, algorithm=algorithm, link=shap.links.logit)
+        explanation = explainer(samples)
+
+    assert isinstance(explanation, shap.Explanation)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert np.all(np.isfinite(explanation.values))
+    assert np.all(np.isfinite(explanation.base_values))
+    np.testing.assert_allclose(explanation.base_values, logit(np.mean(model(background))))
+    np.testing.assert_allclose(
+        explanation.base_values + explanation.values.sum(axis=1),
+        logit(model(samples)),
+    )
