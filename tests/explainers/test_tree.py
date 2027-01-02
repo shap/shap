@@ -3742,6 +3742,30 @@ def test_pandas_categorical_column_with_non_code_categories_raises():
             explainer_class(model, X)
 
 
+@pytest.mark.parametrize("library", ["lightgbm", "xgboost"])
+@pytest.mark.parametrize("categories", [[10, 20], ["a", "b"], [0, 1]])
+def test_single_row_series_of_model_trained_on_pandas_categories(library, categories):
+    """A Series does not tell categories from codes, so it is only read when the two are the same."""
+    X = pd.DataFrame({"c": pd.Categorical(categories * 50, categories=categories, ordered=True), "x": np.arange(100.0)})
+    y = np.array([0.0, 10.0] * 50)
+    if library == "lightgbm":
+        lightgbm = pytest.importorskip("lightgbm")
+        model = lightgbm.LGBMRegressor(n_estimators=5, verbose=-1).fit(X, y)
+    else:
+        xgboost = pytest.importorskip("xgboost", minversion="3.1")  # saves the training categories
+        model = xgboost.XGBRegressor(n_estimators=5, enable_categorical=True).fit(X, y)
+    explainer = shap.TreeExplainer(model, X[:20])
+
+    expected = explainer.shap_values(X.iloc[[0]])
+    np.testing.assert_allclose(expected.sum() + explainer.expected_value, model.predict(X.iloc[[0]])[0], atol=1e-5)
+    if categories == [0, 1]:
+        np.testing.assert_allclose(explainer.shap_values(X.iloc[0]), expected[0], atol=1e-8)
+    else:
+        for method in ["__call__", "shap_values", "shap_interaction_values"]:
+            with pytest.raises(NotImplementedError, match="give this input as a pandas DataFrame"):
+                getattr(explainer, method)(X.iloc[0])
+
+
 def test_pandas_categorical_column_of_other_models_is_read_by_its_values():
     """Other models, such as scikit-learn's, read a pandas categorical column by its values."""
     X = pd.DataFrame(
