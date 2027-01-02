@@ -341,7 +341,7 @@ class _TFGradient(Explainer):
             elif output_rank_order == "min":
                 model_output_ranks = np.argsort(model_output_values)
             elif output_rank_order == "max_abs":
-                model_output_ranks = np.argsort(np.abs(model_output_values))
+                model_output_ranks = np.argsort(-np.abs(model_output_values))
             elif output_rank_order == "custom":
                 model_output_ranks = ranked_outputs  # type: ignore[assignment]
             else:
