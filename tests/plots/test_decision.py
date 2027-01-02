@@ -22,6 +22,32 @@ def test_random_decision(random_seed):
     shap.decision_plot(0, rs.standard_normal(size=(20, 5)), rs.standard_normal(size=(20, 5)), show=False)
 
 
+@pytest.mark.parametrize(
+    ("display_range", "expected_names", "inverted"),
+    [
+        (range(2, -1, -1), ["a", "b", "c"], False),
+        (range(4, 1, -1), ["c", "d", "e"], False),
+        (range(0, 3), ["a", "b", "c"], True),
+    ],
+)
+def test_decision_plot_feature_display_range_accepts_range(display_range, expected_names, inverted):
+    """A range, including one that counts down to the first feature, selects the features to display."""
+    fig = plt.figure()
+    shap.decision_plot(
+        0.0,
+        np.arange(10.0).reshape(2, 5),
+        feature_names=list("abcde"),
+        feature_order=None,
+        feature_display_range=display_range,
+        color_bar=False,
+        show=False,
+    )
+    ax = fig.axes[0]
+    assert [label.get_text() for label in ax.get_yticklabels()] == expected_names
+    assert ax.yaxis_inverted() == inverted
+    plt.close(fig)
+
+
 @pytest.mark.mpl_image_compare
 def test_decision_plot(values_features):
     fig = plt.figure()
