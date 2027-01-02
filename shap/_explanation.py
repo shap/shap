@@ -814,6 +814,10 @@ class Explanation(metaclass=MetaExplanation):
     def hstack(self, other: Explanation) -> Explanation:
         """Stack two explanations column-wise.
 
+        Feature names, data, display data, bounds and ``error_std`` are kept if both
+        explanations have them. Main effects, hierarchical values and the clustering
+        cannot be stacked, so they are dropped.
+
         Parameters
         ----------
         other : shap.Explanation
@@ -829,21 +833,45 @@ class Explanation(metaclass=MetaExplanation):
         if not np.allclose(self.base_values, other.base_values, atol=1e-6):
             raise ValueError("Can't hstack explanations with different base values!")
 
+        def stack(a, b):
+            # a column-wise field can only be kept if both explanations have it
+            if a is None or b is None:
+                return None
+            if scipy.sparse.issparse(a) or scipy.sparse.issparse(b):
+                return scipy.sparse.hstack([a, b], format="csr")
+            return np.hstack([a, b])
+
+        names, other_names = self.feature_names, other.feature_names
+        if names is None or other_names is None:
+            feature_names = None
+        else:
+            per_row = [len(_compute_shape(v)) == 2 for v in (names, other_names)]
+            if any(per_row):
+                # names that are the same for every row are repeated to match the names per row
+                n_rows = len(self.values)
+                rows = zip(
+                    names if per_row[0] else [names] * n_rows,
+                    other_names if per_row[1] else [other_names] * n_rows,
+                )
+                feature_names = [list(a) + list(b) for a, b in rows]
+            else:
+                feature_names = list(names) + list(other_names)
+
         new_exp = Explanation(
             values=np.hstack([self.values, other.values]),
             base_values=self.base_values,
-            data=self.data,
-            display_data=self.display_data,
+            data=stack(self.data, other.data),
+            display_data=stack(self.display_data, other.display_data),
             instance_names=self.instance_names,
-            feature_names=self.feature_names,
+            feature_names=feature_names,
             output_names=self.output_names,
             output_indexes=self.output_indexes,
-            lower_bounds=self.lower_bounds,
-            upper_bounds=self.upper_bounds,
-            error_std=self.error_std,
-            main_effects=self.main_effects,
-            hierarchical_values=self.hierarchical_values,
-            clustering=self.clustering,
+            lower_bounds=stack(self.lower_bounds, other.lower_bounds),
+            upper_bounds=stack(self.upper_bounds, other.upper_bounds),
+            error_std=stack(self.error_std, other.error_std),
+            main_effects=None,
+            hierarchical_values=None,
+            clustering=None,
         )
         return new_exp
 
