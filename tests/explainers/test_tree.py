@@ -1400,6 +1400,44 @@ class TestExplainerXGBoost:
         expected_diff = np.abs(explanation.values.sum(1) + explanation.base_values - predicted).max()
         assert expected_diff < 1e-4, "SHAP values don't sum to model output!"
 
+    @pytest.mark.parametrize("Reg", regressors)
+    def test_xgboost_series_input_raises_type_error(self, Reg):
+        """Passing a pandas Series to XGBoost TreeExplainer should raise TypeError (GH #4214)."""
+        rng = np.random.default_rng(0)
+        X = pd.DataFrame(
+            {
+                "age": rng.integers(30, 80, size=50),
+                "oldpeak": rng.uniform(0.0, 5.0, size=50),
+                "is_active": rng.choice([False, True], size=50),
+            }
+        )
+        y = X["age"] * 0.1 + X["oldpeak"] + X["is_active"].astype(float)
+        model = Reg().fit(X, y)
+        explainer = shap.TreeExplainer(model)
+
+        single_row = X.iloc[0]
+        assert isinstance(single_row, pd.Series)
+        assert single_row.dtype == object
+
+        with pytest.raises(TypeError, match="pandas DataFrame"):
+            explainer.shap_values(single_row)
+
+        with pytest.raises(TypeError, match="pandas DataFrame"):
+            explainer(single_row)
+
+        with pytest.raises(TypeError, match="pandas DataFrame"):
+            explainer.shap_interaction_values(single_row)
+
+        with pytest.raises(TypeError, match="pandas DataFrame"):
+            explainer.shap_values(X["oldpeak"])
+
+        # Passing a single-row DataFrame works and preserves column dtypes
+        single_row_df = X.iloc[[0]]
+        shap_values = explainer.shap_values(single_row_df)
+        predicted = model.predict(single_row_df)[0]
+        assert shap_values.shape == (1, X.shape[1])
+        assert abs(shap_values.sum(1)[0] + explainer.expected_value - predicted) < 1e-4
+
     @pytest.mark.parametrize("Clf", classifiers)
     def test_xgboost_dmatrix_propagation(self, Clf):
         """Test that xgboost sklearn attributes are properly passed to the DMatrix

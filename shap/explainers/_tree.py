@@ -108,6 +108,23 @@ def _xgboost_n_iterations(tree_limit: int, num_stacked_models: int) -> int:
     return n_iterations
 
 
+def _xgboost_to_dmatrix(X: Any, dmatrix_props: dict[str, Any]) -> Any:
+    """Validate input and convert it to an ``xgboost.DMatrix`` if needed."""
+    if isinstance(X, pd.Series):
+        raise TypeError(
+            "Passing a pandas Series to TreeExplainer for XGBoost models is not supported because "
+            "it is ambiguous whether the Series represents one sample with multiple features or "
+            "multiple samples with one feature. Please pass a pandas DataFrame instead "
+            "(e.g., `df.iloc[[i]]` for a single row or `series.to_frame()` for a single feature)."
+        )
+
+    import xgboost
+
+    if not isinstance(X, xgboost.core.DMatrix):
+        X = xgboost.DMatrix(X, **dmatrix_props)
+    return X
+
+
 def _categorical_input_unsupported(model: TreeEnsemble, X: Any) -> None:
     """Raise for the models and inputs that shap's own algorithms cannot evaluate."""
     categorical = model.threshold_types > 0
@@ -615,13 +632,10 @@ class TreeExplainer(Explainer):
         model_output_vals = None
         phi = None
         if self.model.model_type == "xgboost":
-            import xgboost
-
             n_iterations = _xgboost_n_iterations(tree_limit, self.model.num_stacked_models)
-            if not isinstance(X, xgboost.core.DMatrix):
-                # Retrieve any DMatrix properties if they have been set on the TreeEnsemble Class
-                dmatrix_props = getattr(self.model, "_xgb_dmatrix_props", {})
-                X = xgboost.DMatrix(X, **dmatrix_props)
+            # Retrieve any DMatrix properties if they have been set on the TreeEnsemble Class
+            dmatrix_props = getattr(self.model, "_xgb_dmatrix_props", {})
+            X = _xgboost_to_dmatrix(X, dmatrix_props)
             phi = self.model.original_model.predict(
                 X,
                 iteration_range=(0, n_iterations),
@@ -932,10 +946,8 @@ class TreeExplainer(Explainer):
             and self.feature_perturbation == "tree_path_dependent"
             and self.data is None
         ):
-            import xgboost
-
-            if not isinstance(X, xgboost.core.DMatrix):
-                X = xgboost.DMatrix(X, **getattr(self.model, "_xgb_dmatrix_props", {}))
+            dmatrix_props = getattr(self.model, "_xgb_dmatrix_props", {})
+            X = _xgboost_to_dmatrix(X, dmatrix_props)
 
             n_iterations = _xgboost_n_iterations(tree_limit, self.model.num_stacked_models)
             phi = self.model.original_model.predict(
