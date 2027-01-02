@@ -338,17 +338,16 @@ class TFDeep(Explainer):
 
             _check_additivity(self, model_output, output_phis)
 
-        if isinstance(output_phis, list):
-            # in this case we have multiple inputs and potentially multiple outputs
-            if isinstance(output_phis[0], list):
-                output_phis = [np.stack([phi[i] for phi in output_phis], axis=-1) for i in range(len(output_phis[0]))]
-            # multiple outputs case
-            else:
-                output_phis = np.stack(output_phis, axis=-1)
-        if ranked_outputs is not None:
-            return output_phis, model_output_ranks
+        # Stack outputs along the last axis for each model input.
+        stacked_phis: np.ndarray | list[np.ndarray]
+        if isinstance(output_phis[0], list):
+            stacked_phis = [np.stack([phi[i] for phi in output_phis], axis=-1) for i in range(len(output_phis[0]))]
         else:
-            return output_phis
+            stacked_phis = np.stack(output_phis, axis=-1)
+
+        if ranked_outputs is not None:
+            return stacked_phis, model_output_ranks
+        return stacked_phis
 
     def run(self, out, model_inputs, X):
         """Runs the model while also setting the learning phase flags to False."""
