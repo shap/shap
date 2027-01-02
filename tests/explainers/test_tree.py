@@ -1813,6 +1813,12 @@ class TestExplainerLightGBM:
         with pytest.raises(Exception, match="does not have a known objective"):
             shap.TreeExplainer(model, X, model_output=model_output)(X)
 
+        # an objective set through an alias also leaves model.objective unset
+        X, y = X[y < 2], y[y < 2]
+        model = lightgbm.LGBMClassifier(n_estimators=10, n_jobs=1, verbose=-1, application="multiclass", num_class=2)
+        with pytest.raises(Exception, match="does not have a known objective"):
+            shap.TreeExplainer(model.fit(X, y), X, model_output=model_output)(X)
+
     def test_lightgbm_binary_default_objective_probability(self):
         # the binary default for an unset objective still applies to two-class models
         lightgbm = pytest.importorskip("lightgbm")
