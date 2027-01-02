@@ -645,6 +645,7 @@ class _PyTorchGradient(Explainer):
                 for k in range(nsamples):
                     rind = np.random.choice(self.data[0].shape[0])
                     t = np.random.uniform()
+                    endpoints = []  # for interim layers: the sample and the background sample, per model input
                     for a in range(len(X)):
                         if self.local_smoothing > 0:
                             # local smoothing is added to the base input, unlike in the TF gradient explainer
@@ -657,20 +658,29 @@ class _PyTorchGradient(Explainer):
                         samples_input[a][k] = (
                             (t * x + (1 - t) * (self.model_inputs[a][rind]).clone().detach()).clone().detach()
                         )
-                        if self.input_handle is None:
+                        if self.interim:
+                            endpoints.append(torch.stack([x, self.model_inputs[a][rind]]).to(samples_input[a].dtype))
+                        else:
                             samples_delta[a][k] = (x - (self.data[a][rind]).clone().detach()).cpu().numpy()
 
                     if self.interim is True:
                         with torch.no_grad():
-                            _ = self.model(*[samples_input[a][k].unsqueeze(0) for a in range(len(X))])
-                            interim_inputs = self.layer.target_input  # type: ignore[union-attr]
-                            del self.layer.target_input  # type: ignore[union-attr]
-                            if isinstance(interim_inputs, tuple):
-                                # this should always be true, but just to be safe
-                                for a in range(len(interim_inputs)):
-                                    samples_delta[a][k] = interim_inputs[a].cpu().numpy()
-                            else:
-                                samples_delta[0][k] = interim_inputs.cpu().numpy()  # type: ignore[attr-defined]
+                            # the difference has to be taken at the input of the layer, not of the model
+                            interim_inputs = []
+                            # one call for both endpoints, unless the model may only accept single rows
+                            step = min(self.batch_size, 2)
+                            for b in range(0, 2, step):
+                                _ = self.model(*[endpoint[b : b + step] for endpoint in endpoints])
+                                target_input = self.layer.target_input  # type: ignore[union-attr]
+                                del self.layer.target_input  # type: ignore[union-attr]
+                                if not isinstance(target_input, tuple):
+                                    # this should always be a tuple, but just to be safe
+                                    target_input = (target_input,)
+                                # copy, as the model may reuse the memory in the next call
+                                interim_inputs.append([i.clone() for i in target_input])
+                            for a, inputs in enumerate(zip(*interim_inputs)):
+                                x_input, background_input = torch.cat(inputs)
+                                samples_delta[a][k] = (x_input - background_input).cpu().numpy()
 
                 # compute the gradients at all the sample points
                 find = model_output_ranks[j, i]
